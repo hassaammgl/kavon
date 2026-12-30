@@ -6,6 +6,65 @@
 > Legend: `[ ]` pending, `[~]` partially done, `[x]` done, **Decision** = ask the user and get
 > approval before changing syntax, semantics, or a design rule.
 
+## Top Priority (review-aligned roadmap — updated 2026-12-30)
+
+> Based on the external review of Kavon v0.11 and the user's decision to follow
+> its pillar order. **No code changes are made here; this is the priority plan.**
+> Four core pillars first: **ownership, generics, collections, error handling**.
+> Systems capabilities and performance validation follow. The earlier systems
+> top-3 (file I/O, text input/conversions, `extern "C"`/system libs) remain
+> **high priority** but sit in §5 Systems batch after the four pillars, as
+> recommended by the review. See detailed subtasks in §3, §4, §5.1, §5.2,
+> §5.2.1, §9.0, and §12.
+
+### Pillar 1 — Complete memory safety (highest priority)
+- [ ] **Local references and lifetimes:** `&T`/`&rw T` local variables, borrow checking across blocks/branches/loops/calls, dangling-reference errors, borrow-conflict diagnostics, reassignment rules.
+- [ ] **Returned references:** function/method return references with approved lifetime syntax/elision; reject returns of locals/temporaries.
+- [ ] **Partial moves:** field/element move tracking and partially-moved drop/clone semantics (or finalize/document clone-only rule); fix conservative loop move analysis.
+- [ ] **Custom Copy / Clone / Drop:** user-defined trait/interface semantics (or approve/deny scope), derive rules, safety restrictions, double-free prevention.
+- [ ] **Borrow-checker completion tests:** valid/invalid lifetimes, loop/conditional borrows, references through collections/classes, sanitizers/valgrind/fuzz checks (§4, §7).
+
+### Pillar 2 — Proper generics before specialized containers
+- [ ] **Language-level generics/constraints (§3):** generic functions and classes/structs, constraint syntax, generic methods if approved, ownership/Copy/move/borrow/clone/drop instantiated per concrete type.
+- [ ] **Type inference + monomorphization:** infer type arguments where approved, explicit type args, deduplicate instantiations, recursion/instantiation-cycle diagnostics, mangled specialized LLVM names/functions with no type-erasure/dispatch overhead.
+- [ ] **Migrate stdlib/collections to generics:** stop adding compiler-backed special cases; make `list`/`map`/`set`/`stack`/`queue`/`object` and collection algorithms expressible generically; keep only true intrinsics (§3.5, §5.2.1).
+- [ ] **Tests:** multiple instantiations, nested generics, satisfied/violated constraints, duplicate instantiations, recursion, ownership inside generics, diagnostics with definition + instantiation location.
+
+### Pillar 3 — Complete collections, iterators, and algorithms
+- [ ] **Missing containers after generics:** linked list, deque, priority queue / binary heap, tree containers (BST/AVL/red-black or general tree/map/set), with ownership/drop/clone and empty/out-of-range errors.
+- [ ] **Map/set iteration + iterators:** `foreach`/iterator protocol for all collections (map keys/values/entries with documented deterministic order), mutation/borrow invalidation rules, iterator ownership.
+- [ ] **Standard algorithms:** generic ownership-aware `find`, `filter`, `map`, `reduce`/fold, `sort` (stable policy), `reverse`, slicing/take, etc.; tests on primitives/strings/classes/nested collections and no leaks/double frees.
+- [ ] **Hash table improvements:** deterministic/ordered map/set option or documentation, collision/load-factor robustness, tests for growth/remove/rehash/clone/drop.
+
+### Pillar 4 — Error handling (`optional<T>` / `expected<T, E>`)
+- [ ] **Design + implement §2:** type syntax and constructors/inspection/extraction (`is_some`/`unwrap`/`value`/`error` etc., no `match`/pattern matching), propagation operator if approved, no silent discard of error results.
+- [ ] **Ownership/layout/drop/clone:** tagged union representation, Copy/move classification by payload, drop/clone just present/ok/err payload, borrow interactions.
+- [ ] **Stdlib migration:** parsing/conversions, `io.input_*` alternatives, file I/O and APIs return `expected<T, E>` where failures are recoverable; line-numbered runtime errors only where structured errors are not available.
+- [ ] **Tests:** success/missing/error paths, propagation, invalid extraction, strings/classes/collections inside optional/expected, helper method errors, docs/examples.
+
+### Pillar 5 — Systems capabilities (high priority user-requested batch)
+- [ ] **File I/O library (`fs`)** — `readFile`, `writeFile`, `appendFile`, `exists`, `remove`, directory helpers, handle ownership/error rules (§5.2).
+- [ ] **Text input + string/number conversions** — `io.input_line() -> string` plus `int`/`int_64`/`float`/`float_64` ↔ `string` parsing/conversions sharing §Pillar 4 error handling (§5.2).
+- [ ] **`extern "C"` + system library linking** — C ABI declarations, `-l`/`-L`/objects/shared libraries in `kavon build`, string/borrow C mapping rules, missing-lib diagnostics (§9.0).
+- [ ] **Native memory / platform access:** raw pointers/allocators, `mmap`/syscalls/system access, inline asm design and safety boundary (§9.0).
+- [ ] **Concurrency and cross-compilation/platform work:** threads/sync design, target/static linking, Windows/macOS support as approved (§9, §10).
+- [ ] **JS-style multi-file modules:** `export`, `import { ... } from`, `as`, exported classes, nested paths, project-relative imports (§5.1). (Detailed syntax already approved in TODO.)
+
+### Pillar 6 — Performance validation and compiler quality (cross-cutting)
+- [ ] **Broader benchmarks/validation:** large collections, string processing, matrix/numeric kernels, memory-allocation/RSS benchmarks, sorting/hashing real-world workloads; fair C++/Rust implementations and statistical rigor (§8.2).
+- [ ] **Verify suspicious results:** array-sum advantage, sum-loop closed form, collatz/fib gaps; add `-O2`/`-O3` comparison, compiler build time/RSS tracking (§8.1, §8.3).
+- [ ] **Compiler architecture and testing debt:** split `typechecker.py`/`codegen.py` into focused modules, checked-IR boundary if useful, fuzz/property tests, ASAN/valgrind/glibc checks, graceful diagnostics, coverage/CI (§7).
+- [ ] **World-class diagnostics (§7.0):** every error explains what/why/how-to-fix with spans, notes, fixes/quick-fixes, error codes/`kavon explain`, rich ownership/borrow/type traces, multi-error recovery, JSON/LSP support; keep runtime diagnostics source-located; future self-hosted compiler must match quality.
+- [ ] **Documentation sync:** keep README/PLAN/TODO/benchmarks consistent; mark honest status (experimental, not production-ready) and update as pillars complete (§11).
+
+### Recommended implementation sequence (review-aligned)
+1. Pillar 1 — complete memory safety.
+2. Pillar 2 — proper generics.
+3. Pillar 3 — complete collections/iterators/algorithms.
+4. Pillar 4 — `optional`/`expected` error handling.
+5. Pillar 5 — systems capabilities (file I/O, C FFI, allocators, platform APIs, concurrency, cross-compilation, JS-style modules).
+6. Pillar 6 — performance validation and compiler hardening.
+
 ## 0. Working rules for every task
 
 - [ ] Confirm any new syntax/design rule with the user first (**Decision**).
@@ -78,7 +137,7 @@
 - [ ] Decide constructors and literals: `some(x)` / `none`? `ok(x)` / `err(e)`? `optional<T>(x)`?
 - [ ] Decide inspection/extraction style:
   - [ ] methods (`is_some`, `is_none`, `unwrap`, `unwrap_or`, `value`, `error`)
-  - [ ] pattern matching (bigger feature)
+  - [ ] no pattern matching / `match` syntax (user decision: use C++/JS-style `switch`/`case` instead)
   - [ ] propagation operator (`?` / `try`) or explicit `if` only
 - [ ] Decide error-silence rules: discarding an `expected`/`optional` as an ExprStmt must be a compile error or require explicit ignore (the design rule says errors cannot be silently ignored).
 - [ ] Decide conversions between `optional<T>`/`expected<T, E>` and `io.input_*` (e.g. parse failures returning `expected` instead of aborting) — may be follow-up.
@@ -213,6 +272,7 @@ namespace imports stay supported for backward compatibility.
 - [ ] **Resolution and predictability:** deterministic module paths (no implicit search paths beyond project root + `libs/` + built-ins), deduplicated diamond imports load once, circular imports rejected, module declarations/constant order deterministic, and module-level const dependencies checked.
 - [ ] **Nested paths and multi-file projects:** nested directories (e.g. `src/math/vector.my`, `libs/utils/math.my`), extension handling (`.my` optional/default), and CLI/project entry point deciding the project root.
 - [ ] **Tests:** named exports/imports, `as` aliases, namespace alias, exported classes/constructors/methods/collections, unexported access rejection, missing export/module errors, nested paths, diamond/circular imports, duplicate exports, root-relative vs `libs/`, all diagnostics with file + line numbers; update existing library tests/docs.
+- [ ] **Public/private member modifiers (user-approved direction):** per-member `public`/`private` modifiers, e.g. `private rw int balance; public int get() { ... }`, with **default `public` for backward compatibility** (existing classes unchanged). `private` fields/methods accessible only inside the declaring class (same-class methods) and rejected from outside with clear line-numbered diagnostics; `private` does not bypass `ro`/`rw`/ownership/borrow rules. Decide and test interaction with constructors/automatic field-order construction, `clone`/drop/clone internals, exported classes, and diagnostics for accessing private members; update docs/examples.
 
 ### 5.2 Standard library
 
@@ -232,6 +292,86 @@ namespace imports stay supported for backward compatibility.
 - [ ] Math expansion: constants, rounding, hyperbolic/log/exp, random? (decide scope; keep deterministic core).
 - [x] Dynamic collections after generics/ownership: `list<T>` with push/pop/get/set/clear/length/isEmpty/size, literal/constructor initialization, bounds checks, capacity growth, deep clone/drop, move semantics, nested lists, class/string elements, and `&list<T>` / `&rw list<T>` borrow interactions (completed in v0.8; compiler-backed since generics remain open).
 - [x] Hashing/maps/sets: compiler-backed `map<K,V>`/`hashmap<K,V>` (open-addressing hash table with string/int/int_64/bool keys, growth/rehash, remove, keys/values), `set<T>`, `stack<T>`, `queue<T>`, and JS-style `object<T>` with dot/bracket access were implemented in v0.9; no GC, heap memory dropped/cloned with ownership, line-numbered OOM/missing-key/empty-pop errors. Collection class fields, fixed arrays of collections/classes, and chained member/index access/assignment (`m.keys()[0]`, `nested[0].length`, `bag.items.push(1)`, `arr[0].x = 5`) were completed in v0.10. Chronological iteration helpers (entries/find-by-predicate) remain future work.
+### 5.2.1 Collection gaps and generics priority (user-requested)
+
+> Priority decision: implement **language-level generics first**, then build
+> reusable collections/algorithms on top instead of hand-writing dozens of
+> specialized container types.
+
+- [ ] **Language-level generics for user-defined collections:** generic classes/functions/constraints (see §3), monomorphized specialized code, ownership/Copy/move/borrow/clone/drop rules instantiated per concrete type. Unlocks user-defined and stdlib collections without compiler-backed special cases.
+- [ ] **Missing container types (after generics groundwork):** linked list, deque (double-ended queue), priority queue / binary heap, tree containers (e.g. BST/AVL/red-black or a general tree/map/set implementation) with ownership/drop/clone and bounds/empty errors.
+- [ ] **Map and set iteration support:** `foreach`/iteration syntax or iterator protocol over maps (keys/values/entries in deterministic or documented order), sets, lists, stacks/queues, with mutation/borrow rules defined.
+- [ ] **Collection iterators and standard algorithms:** generic `find`, `filter`, `map`, `reduce`/fold, `sort` (and stable sort policy), `contains`, `reverse`, `slice`/`take`, etc., ownership-aware (borrow vs move elements), generic constraints where required, tested on primitives/strings/classes/nested collections.
+- [ ] **Generic stdlib migration:** use generics to express collections/algorithms cleanly once language-level generics exist; keep compiler intrinsics only for true runtime primitives; update docs/benchmarks.
+- [ ] Tests for generic instantiation/constraints, each new container (push/pop/peek/remove/clear/clone/drop/empty errors), iterator invalidation/borrow rules, algorithm correctness/ownership, and deterministic map/set iteration semantics.
+
+### 5.3 Inheritance, polymorphism, and encapsulation (planned, user-approved direction)
+
+> Approved direction (v0.11 planning): stay C++-style value classes with simple,
+> predictable syntax. Implement after the four core pillars/generics as appropriate;
+> no code change yet.
+
+- [ ] **Encapsulation (per-member modifiers, default `public`):** `public` (default, backward compatible), `private` (declaring class only), `protected` (declaring class + subclasses). Modifiers do not bypass `ro`/`rw`, ownership, or borrow rules; clear line-numbered access errors.
+- [ ] **Single inheritance:** `class Dog extends Animal { ... }`; base fields/methods inherited; base subobject layout; `super(...)` initialization rule for constructors (decide interaction with current automatic field-order constructor); drop derived then base fields; `final class` / `final` method restrictions.
+- [ ] **No implicit object slicing:** derived value cannot be implicitly assigned/passed as base value; polymorphic use via `&Base` / `&rw Base` references only. Define `clone`, borrow, and collection element behavior.
+- [ ] **Runtime polymorphism (C++-style):** `virtual` methods, `override` checking, `final`, `abstract class` and `abstract` methods (no direct instantiation); vtable/fat-pointer dynamic dispatch on base references in LLVM; derived-to-base `&` cast allowed with borrow rules; tests for dispatch, abstract errors, missing override, final override rejection, ownership/drop.
+- [ ] **Compile-time polymorphism (future generics/interfaces):** generic functions/classes with constraints/`interface`-like capabilities for zero-cost static dispatch; decide trait/interface syntax and whether interfaces provide multiple capability inheritance; integrate with planned generics (§3).
+- [ ] **Tests/docs/examples:** encapsulation access matrix (method/field/subclass/outside), inheritance constructors/super/drop/clone, virtual dispatch through references, abstract/final/override diagnostics, no slicing errors, collection/ownership interactions; update `PLAN.md`, README, tour/showcase.
+
+### 5.4 Type system and syntax expansion (planned, user-requested)
+
+> Goal: low-level power with simple C++/JS-style readable syntax. Keep existing
+> aliases (`int = i32`, `float = f32`) backward compatible. Priorities: sized
+> ints/void/bitwise/literals → generics/traits → optional/expected → pointers/
+> unsafe → enums/switch-case → FFI/sizeof/asm. Some items overlap §2, §3, §4, §9.0.
+> Control-flow syntax decision (user): use familiar **C++/JS-style `switch`/`case`/`default`/`break`**; do **not** add Rust-style `match`/pattern matching.
+
+- [ ] **Sized/signed/unsigned numeric types:** `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `f32`, `f64`, `usize`/`isize`, optional `byte`/`char`; keep `int`/`int_64`/`float`/`float_64` as compatible aliases; explicit casts between all numeric types with overflow/range errors; arithmetic/division/comparison/literal typing rules per signedness/width.
+- [ ] **Literals:** hex `0xFF`, binary `0b1010_0101`, octal `0o755`, underscore separators, optional sized suffixes (`10u32`, `5i64`); tests for overflow/range diagnostics.
+- [ ] **Bitwise/integer operators:** `&`, `|`, `^`, `~`, `<<`, `>>` with defined precedence (C++/JS familiar), shifts/masks on sized types; decide and document overflow policy (wrap vs trap vs explicit `wrapping`/`checked` ops) and tests.
+- [ ] **`void` functions/methods:** allow side-effect functions with no return value; `return;` or implicit end; typechecker/codegen/tests.
+- [ ] **Pointers, slices, raw memory:** `ptr<T>`/`*T`, `null`, pointer arithmetic/casts, `slice<T>`/fat views, `unsafe`/trusted blocks, `memcpy`/`memset`/alloc/free helpers; integrate with existing `&T`/`&rw T` safe borrows and arrays (`&int[]`); clear unsafe boundary docs/tests.
+- [ ] **Structs, unions, enums:** plain `struct` data layout, `union`/packed/aligned layout controls, C-style `enum` with explicit values; if tagged unions are added, access/inspection uses `switch`/`case` (no `match`), with exhaustiveness/duplicate-case diagnostics as applicable; ownership/drop/clone and diagnostics.
+- [ ] **C++/JS-style `switch`/`case` (approved; no `match`):** syntax `switch (expr) { case 1: ... break; case 2: case 3: ... break; default: ... }`; decide and document fallthrough/`break` rules (likely C++/JS-style explicit `break`), duplicate/default diagnostics, allowed switch types (integral/enum/string/bool as approved), nesting/loops/`break` interaction, `return` inside cases, and tests for success/failure/line-numbered diagnostics. Do not add pattern matching or a `match` keyword.
+- [ ] **Generics, traits/interfaces, constraints:** cross-reference §3; generic functions/classes, `interface`/trait capabilities (`Copy`, `Clone`, `Drop`, `Comparable`, `Iterator`, `Printable`), `where` constraints, type inference/monomorphization, zero runtime dispatch.
+- [ ] **Optionals/errors and type aliases:** cross-reference §2 (`optional<T>`, `expected<T,E>`, propagation); `type Alias = ExistingType;` and function types `fn(int, int) -> int`; inference for obvious locals (`let x = 10;`, explicit types always valid).
+- [ ] **Compile-time/type primitives:** `sizeof(T)`, `alignof(T)`, `offsetof(Struct, field)`, `static_assert(cond, "msg")`, const generic parameters where approved; integrate with `const`/future `consteval`.
+- [ ] **FFI/system type mapping:** cross-reference §9.0; C ABI aliases (`c_int`, `c_char`, `size_t`), `extern "C"` typed declarations, `unsafe` blocks around FFI/asm/syscalls, optional `atomic<T>`/volatile later.
+- [ ] **Syntax polish for readability:** keep braces/semicolons/C++-JS style, no preprocessor/macro magic, consistent declarations/casts, clear line-numbered errors for all new types/operators; update lexer/parser/AST/typechecker/codegen, docs, tour/showcase, and exhaustive success/failure/ownership tests for every item.
+
+### 5.5 Modern JS-style ergonomics with static types (planned, user-requested)
+
+> Direction: keep **C++-style classes/types and Rust-like safety**, but adopt the
+> convenient parts of modern JavaScript/TypeScript syntax with explicit Kavon
+> types and ownership rules. Everything is statically typed; no dynamic JS
+> coercion/prototype magic/eval. No `match`/pattern matching (use `switch/case`).
+
+- [ ] **Classes stay C++-style, with optional `this`:** bare field/method names remain valid inside methods (`x`, `items.push(1)`); also allow explicit `this.x` / `this->x` and `this.method()` for clarity/disambiguation. `this` is a borrow of the receiver (`&Self`/`&rw Self` as appropriate), not a JS dynamic object; no mandatory `this` everywhere. Decide constructor interaction with `super`/future explicit constructors and `this` in field initializers.
+- [ ] **Closures and arrow functions (typed):**
+  - [ ] JS-style arrow syntax with types, e.g. `(int x) => x * 2` / `fn(int) -> int`; decides type inference rules and expression/block bodies.
+  - [ ] Capture rules: borrow by default (`&`/`&rw`), explicit move capture for owning strings/collections; lifetime/borrow checking for closures escaping/borrowing locals; no GC, captured values dropped correctly.
+  - [ ] Closures as values: function types `fn(T...) -> R`, passing/storing in variables/fields/collections, calling immediately/callbacks, errors for moved/captured invalid state; tests with collections/algorithms (`filter`/`map`/`sort` callbacks).
+- [ ] **Async/await (JS-style, typed, no GC):** `async` functions returning typed `Future<T>`/`Task<T>` (name Decision), `await` expression, `async` methods/closures; decide runtime model (event loop vs thread pool), ownership/Send-like rules across await, cancellation/error propagation, integration with `expected`/try-catch; tests for ordering, concurrency, borrowed data across await, native build behavior.
+- [ ] **Typed JS-style objects:**
+  - [ ] Object literal syntax with expected type, e.g. `rw object<int> cfg = { width: 800, height: 600 };`; shorthand `{ width, height }`, computed keys where types allow, nested object literals (`object<object<int>>`), trailing commas.
+  - [ ] Decide mixed-type objects via future tagged `dynamic`/`Value`/union type vs keeping homogeneous `object<T>`; no implicit dynamic typing.
+  - [ ] Object property methods/getters? keep `object<T>` map operations consistent; object destructuring (below).
+- [ ] **Getters and setters:** JS-style typed accessors on classes, e.g. `public get fullName() -> string { ... }` / `public set age(int value) { ... }` (syntax Decision: `get name()` vs `int get name()`); property syntax `obj.name` invokes getter/setter; enforce `ro`/`rw` (`setter` requires `rw` receiver), borrow/ownership rules, no field/getter name collisions; getters cannot return dangling references; tests for chained access/clone/drop.
+- [ ] **Destructuring, spread, defaults:**
+  - [ ] Array/list/tuple destructuring: `let [a, b] = values;`, typed patterns, rest `[first, ...rest]`.
+  - [ ] Object destructuring: `let { x, y as row } = point;` / `let { x = 0 } = obj;`; rename/default rules.
+  - [ ] Function parameter destructuring/default parameters; spread `[...arr]` / `{ ...obj }` copy/move semantics, ownership/move vs explicit `clone` rules, partial-move interaction (see §4.2), destructuring owning fields/elements (likely clone-only unless partial moves approved).
+- [ ] **Strings and template literals:**
+  - [ ] Template literals with interpolation and multiline strings, e.g. `"Hello ${name}, total ${count}"` or backticks (syntax Decision); statically typed interpolation for printable/format-able types (no arbitrary object coercion).
+  - [ ] Escapes/backticks/`${}` parsing, compile to efficient concat/format; define result ownership (owned `string`), borrow rules for interpolated values, UTF-8 byte semantics; integrate with future `string` stdlib formatting (pad/trim/split/join/contains/indexOf/replace etc.).
+- [ ] **`try` / `catch` / `finally` and `throw` (JS-style requested):**
+  - [ ] Decide exception/error model alongside `optional`/`expected`: syntax `try { ... } catch (Error e) { ... } finally { ... }`, typed errors (error union/class/interface), `throw` rules; no silently swallowed errors; define whether runtime failures/division/OOM/IO are catchable or only explicit errors.
+  - [ ] Low-level behavior: stack unwinding vs error-return lowering, cleanup/drop correctness on throw/catch/finally/return, no double-free/leaks, native performance implications; `finally` runs on all exits; tests nested try/catch/finally, rethrow, ownership/drop.
+- [ ] **Typecasting improvements:** keep checked function-style casts (`int(x)`, `u8(x)`, `float_64(x)`, etc.); decide optional `as` syntax (`x as i64`) and checked vs truncating semantics; safe casts (`tryCast`/`as?` to optional/expected) vs unsafe pointer casts in `unsafe`; tests for overflow/NaN/truncation and diagnostics.
+- [ ] **Control flow expansion:** C++/JS-style `switch`/`case`/`default`/`break` (approved, no `match`); `do { } while (cond);`; ranged/collection loops `for (x of values)` / `for (x in ...)` with iterator integration (§5.2.1); labeled `break`/`continue`; ternary `cond ? a : b`; optional chaining `obj?.prop`/nullish `??` only if safe optional/null model approved; ensure loop scopes and cleanup/drop on all exits.
+- [ ] **Standard library modules (generic, pure where feasible):** collections + iterators + algorithms (`find`, `filter`, `map`, `reduce`, `sort`, binary search, reverse, slices), string/math/formatting, file I/O/path, parsing/conversions, testing helpers; stdlib implemented with language-level generics once available, compiler intrinsics only for runtime primitives; tests/benchmarks/docs for all modules.
+- [ ] **Tests/docs/examples:** for each JS-style ergonomic feature cover success, type/ownership/borrow failures, line-numbered diagnostics, native/JIT parity, memory cleanup (leaks/double-free), and update README/PLAN/tour/showcase/demo. Keep C++/JS syntax simple and predictable; avoid dynamic surprises.
+
 - [ ] Formatting/printing helpers beyond `%g` default (precision/hex/bool/struct printing; user-defined formatting if approved).
 - [ ] Convert compiler-backed stdlib to `.my` source once feasible; document which functions are intrinsics.
 - [ ] Standard library documentation and examples; test all error paths and memory cleanup.
@@ -260,6 +400,26 @@ namespace imports stay supported for backward compatibility.
 ---
 
 ## 7. Compiler architecture, diagnostics, and testing
+
+### 7.0 World-class diagnostics (high priority, user-requested: Rust-like but more powerful)
+
+> Goal: the compiler should teach while you program — every diagnostic states
+> **what is wrong, why it is wrong, and exactly how to fix it**, with concrete
+> code, multiple valid fixes where possible, and clear explanations of Kavon's
+> ownership/borrow/move/type rules. Modeled on rustc quality, but richer/more
+> proactive. Apply to parser, type checker, ownership/borrow checker, module
+> resolution, codegen/runtime errors, and the future self-hosted compiler.
+
+- [ ] **Structured diagnostics engine:** error code/category, severity (`error`/`warning`/`note`/`help`), file path + line + column, primary/secondary spans, source snippet with caret/underline, related labels, notes, and actionable `help:` suggestions; consistent formatting in JIT, `kavon build`, library files (`libs/file.my:line:col`), and native runtime errors.
+- [ ] **Explain what/why/how-to-fix for every diagnostic:** message says what happened, a note explains the rule/context (e.g. the value was moved at line N / borrowed as `&rw` at line M / field is `ro` / key type is not hashable), and one or more concrete fixes with before/after code; never just "syntax error" or a bare line number.
+- [ ] **Fix suggestions + machine-applicable fixes:** suggest and where safe offer/applicable quick fixes: add/remove `rw`, use `clone(x)`, borrow `&x`/`&rw x`, add explicit cast, change type (`int` vs `float`), declare missing variable/function/import, use collection method (`get`/`set`/`push`/`add`), fix chained/mutability misuse, `clone(v[i])`, initialize field, add `return`, etc.; multiple fix options when ambiguous; `kavon fix`/LSP quick-fix integration later.
+- [ ] **Ownership/borrow/move diagnostics with full traces:** report exact move/borrow sites with line/column spans, borrow kind, conflicting borrows, why value is unavailable/mutable/invalid, use-after-move paths through branches/loops, loop move effects, partial-move explanation, suggested borrow/clone/scope changes; deterministic and understandable for beginners.
+- [ ] **Type/collection/generic diagnostics:** expected-vs-found types with source span on both, conversion hints (no implicit conversions), collection element/key/index errors, mutability/receiver hints, generic constraint failures with definition + instantiation site + missing capability/method, method/field "did you mean ...?" suggestions, module/named-export missing-name suggestions.
+- [ ] **Parser/syntax diagnostics:** point at the exact token, expected tokens/list, unclosed delimiter/string hints, helpful recovery where safe (report multiple errors per compile, not just first if safe), no cascading noise; line+column for root and libraries.
+- [ ] **Runtime diagnostics:** source line/column/context for bounds, empty pop/dequeue, missing map/object key, overflow/division/NaN, OOM, invalid input, null/unsafe failures; include operation and relevant values; optional stack traces in debug builds; still line-numbered concise format for tests (`runtime error: line N: ...` compatibility).
+- [ ] **Error-code catalog + `kavon explain`:** stable error codes and detailed docs/examples for each; `kavon explain E####` prints rule, why, examples, fixes; every new feature/diagnostic adds tests for message, span, notes/help and exit code.
+- [ ] **Tooling integration:** machine-readable diagnostics (`--json`) for editors/LSP/tests; spans/columns preserved through modules/imports/generics/macros; snapshot tests for diagnostics; future self-hosted compiler must match/beat Python compiler diagnostic quality via conformance tests.
+- [ ] **"More powerful than Rust" proactive assistance:** explain-mode hints for teaching ownership/borrowing on first errors, suggest simpler/safer language constructs (e.g. `clone` vs borrow, `optional`/`expected` instead of abort, collection algorithm helpers, iterator/for-of alternatives), multiple refactoring options, cross-file/import fix suggestions, and recoverable multi-error reporting with clear prioritization.
 
 - [ ] Split large `typechecker.py` and `codegen.py` into focused modules:
   - [ ] ownership/borrow analysis pass, type checker core, built-in module checkers
@@ -361,14 +521,36 @@ namespace imports stay supported for backward compatibility.
 
 ---
 
-## 12. Suggested implementation order
+## 11.5 Long-term vision: self-contained stdlib and self-hosted compiler (user goal)
 
-1. **Contracts (`pre`/`post`)** — closes Step 3 and makes invariants testable before generics/collections.
-2. **`optional<T>` / `expected<T, E>`** — needed for safe parsing/collections/error handling.
-3. **Templates/generics + constraints** — unlocks pure `.my` stdlib and generic collections.
-4. **Ownership leftovers** (local references/returned refs/lifetimes, partial moves, custom Copy/Clone/Drop) — can be parallel with 1–2 after syntax approval, but needed before complex APIs.
-5. **Dynamic collections + stdlib expansion** — `list<T>` completed in v0.8; `map`/`hashmap`, `set`, `stack`, `queue`, and `object<T>` in v0.9; collection class fields, arrays of collections, and chained access in v0.10; remaining: file I/O `fs` module, strings, `io.input_line`, conversions, iteration helpers, maps/sets iteration.
-6. **Systems batch (requested next):** JS-style explicit multi-file `export`/`import { ... } from "..."`/`as` modules + exported classes, file I/O library, extern C declarations, linking system/C/C++ libraries, inline assembly, native memory and syscall/system access.
-7. **`consteval`** — compile-time evaluation on top of stable expressions/types.
-8. **Performance follow-ups + expanded benchmark suite** (closed-form loop, collatz/fib gaps, memory-heavy benchmarks).
-9. **Cross-platform builds, tooling, docs, CI**.
+> End goal (user): make Kavon capable enough that **remaining libraries are written in Kavon itself** and the **Kavon compiler is eventually written in Kavon itself** (self-hosting), removing the Python bootstrap dependency. This is a north-star goal; prerequisites from the pillars must land first.
+>
+> **Interim decision (user):** current compiler-backed stdlib is fine for now. Do
+> not prematurely migrate it; first clean/complete the core (memory safety,
+> generics, errors, modules, FFI/primitives). Once the base is clean and stable,
+> rewrite all stdlib modules in Kavon source code and reduce compiler-backed
+> code to a minimal intrinsic layer.
+
+- [ ] **Pure Kavon standard library:** implement collections (`list`, `map/hashmap`, `set`, `stack`, `queue`, `object`, deque/linked list/priority queue/tree), iterators, algorithms (`find`/`filter`/`map`/`reduce`/`sort`/binary search), strings/formatting, parsing/conversions, math, file/path I/O, error/optional helpers in `.my`/Kavon modules using language-level generics.
+- [ ] **Minimal compiler/runtime intrinsic layer:** keep only true primitives/compiler-backed intrinsics (allocator/free, memory copy, I/O syscalls/C runtime hooks, LLVM/libm calls, platform primitives); document each intrinsic; user-facing features must not depend on compiler special-cases where generics/stdlib can express them.
+- [ ] **Bootstrap prerequisites:** complete memory safety, generics, error handling, file I/O, strings/text input, collections/iterators, modules/exports, extern C/FFI, CLI/process/fs access, enough low-level control to implement lexer/parser/typechecker/codegen or target emission.
+- [ ] **Self-hosted compiler stages:**
+  - [ ] Stage 0: current Python+llvmlite compiler (reference implementation/tests).
+  - [ ] Stage 1: Kavon compiler written in Kavon, built by Stage 0, producing native executables (LLVM via C FFI or own backend/IR emitter — decide architecture).
+  - [ ] Stage 2: Stage 1 compiles its own Kavon source to produce Stage 2; verify Stage 1/2 behavior/tests match.
+  - [ ] Stage 3 / bootstrap fixpoint: Stage 2 compiles Stage 3 and byte/behavior-equivalent output verified; reproducible build instructions.
+- [ ] **Differential + conformance testing:** run full compiler test suite against Python compiler and self-hosted compiler; compare diagnostics, exit codes, generated binaries, ownership/borrow/memory tests; add fuzzing/CI.
+- [ ] **Performance/robustness of self-hosted compiler:** compiler build time/RSS targets, large-project compilation, error recovery/diagnostics, no Python/venv needed to build Kavon once bootstrapped.
+- [ ] **Self-contained distribution:** prebuilt Stage 2 binaries/toolchain release, stdlib packaged in Kavon source, docs/tour/demo/benchmarks rebuilt using self-hosted toolchain.
+- [ ] **Keep simple C++/JS-style syntax + safety guarantees** throughout: no dynamic magic/GC; every new capability should make Kavon more capable for real systems/projects, not just add syntax.
+
+## 12. Suggested implementation order (review-aligned)
+
+1. **Complete memory safety** — local references/lifetimes, returned references, partial moves, custom Copy/Clone/Drop, borrow tests/sanitizers.
+2. **Proper generics** — generic functions/classes, constraints, type inference, monomorphization, stdlib migration.
+3. **Complete collections** — deque/linked list/priority queue/tree, map/set iteration, iterators, sorting/searching/filtering algorithms, hash table improvements.
+4. **Error handling** — `optional<T>`/`expected<T, E>`, propagation, migration of parsing/file/API failures.
+5. **Systems capabilities** — file I/O, `io.input_line`/conversions, `extern "C"` + system libs, JS-style `export`/`from`/`as` modules + exported classes, raw memory/allocators/syscalls, inline asm, concurrency, cross-compilation/platform support.
+6. **Performance validation + compiler quality** — large collections/string/matrix/memory benchmarks, verify array-sum/sum-loop gaps, split large typechecker/codegen modules, fuzz/sanitizers/CI, docs sync.
+7. **Later/interleaved** — contracts (`pre`/`post`) and `consteval` once the four core pillars are stable; tools/ecosystem (LSP, formatter, package manifest, etc.).
+8. **Long-term north star (§11.5)** — move remaining stdlib to pure Kavon modules (only true intrinsics left), then build a self-hosted Kavon compiler in Kavon with a verified bootstrap fixpoint, differential/conformance tests, compiler performance/robustness goals, and self-contained toolchain distribution.

@@ -12,6 +12,20 @@ We are building a **low-level, native-performance programming language** with:
 
 The goal is to keep the language comfortable to write while making safety rules part of the language rather than optional conventions.
 
+**Long-term north star (user goal):** Kavon should become capable enough that its
+remaining standard libraries are written in Kavon itself and, eventually, the
+compiler itself is self-hosted in Kavon. The Python/llvmlite compiler is the
+Stage 0 reference/bootstrap compiler; the roadmap should converge on a pure
+Kavon stdlib (with only true runtime/compiler intrinsics left) and a self-hosted
+Kavon compiler with a verified bootstrap fixpoint. Detailed long-term checklist
+lives in TODO §11.5.
+
+**Interim decision:** keep the current compiler-backed standard library as-is
+for now. First clean and complete the language core (memory safety, generics,
+error handling, modules, FFI/intrinsics); only after that base is clean and
+stable, rewrite all stdlib modules in Kavon source code and shrink
+compiler-backed parts to a minimal intrinsic layer.
+
 ## 2. Non-Negotiable Design Rules
 
 These rules apply to every step:
@@ -24,6 +38,62 @@ These rules apply to every step:
 6. **Errors cannot be silently ignored.** Failed checks, invalid operations, and unused error results must produce a diagnostic or failure.
 7. **Error messages must be clear and include line numbers.** Runtime failures should also report useful source locations once source-location tracking is available.
 8. **No syntax or design-rule changes without the user's approval.**
+
+## 2.1 Language Design Principles (Kavon direction)
+
+**Core statement:** Kavon combines **C++/JavaScript-style simple and familiar
+syntax** with **C++-class native speed** and **Rust-like memory safety** without
+complex syntax or a garbage collector. When a design choice conflicts with
+clarity or predictability, choose the simpler, more obvious rule.
+
+1. **Simple, familiar syntax**
+   - C++/JS-style blocks, semicolons, `if`/`else`, `for`, `while`, and functions:
+     `int add(int a, int b) { return a + b; }`.
+   - Classes and methods stay straightforward; fields/constructors/methods are
+     easy to read at a glance.
+   - JS-style explicit modules: `export class`, `export function`,
+     `import { name, other as alias } from "path";` (planned; see TODO §5.1).
+   - Future typed JS-style ergonomics: closures/arrow functions, typed
+     template literals, destructuring, getters/setters, `try`/`catch`, optional
+     `this.x`/`this->x` in C++-style classes, and extra loop/control-flow forms
+     (planned; see TODO §5.5). No dynamic coercion/prototype magic or `match`.
+   - Collections use readable, consistent C++/JS-like APIs: `list<int>`,
+     `map<string, int>`, `push/pop`, `set/get/has/remove`, `length`, `isEmpty`.
+   - Generics use simple bracket syntax (`list<T>`, future `Box<T>`) rather than
+     macro/preprocessor machinery or cryptic metaprogramming.
+
+2. **Rust-like safety in plain language**
+   - `ro` is the default; mutation requires explicit `rw`.
+   - Ownership and moves are checked at compile time; no GC.
+   - Borrows use `&T` (read-only) and `&rw T` (mutable); `clone(x)` is the
+     explicit deep copy when a copy is wanted.
+   - No implicit conversions; types must match or the programmer converts
+     explicitly.
+   - Errors are never silently ignored; failed checks/parsing/IO must produce
+     diagnostics or explicit `optional<T>`/`expected<T, E>` results (planned).
+   - Clear, line-numbered compiler and runtime diagnostics are part of the
+     language contract.
+
+3. **C++-class capabilities and speed**
+   - LLVM native code generation, standalone binaries, `-O0`..`-O3`
+     optimization, no runtime/GC overhead for core values.
+   - Value classes, fixed arrays, ownership-aware dynamic collections, and
+     automatic drops.
+   - Planned systems capabilities (C FFI `extern "C"`, system library linking,
+     file I/O, raw memory/system access, inline asm, cross-compilation) must fit
+     the same simple syntax and safe defaults.
+
+4. **Predictable and easy to learn**
+   - One obvious way to do common things; consistent method names and mutability
+     rules across collections.
+   - Avoid hidden magic, preprocessor macros, and surprise coercions.
+   - Complexity is opt-in: ordinary programs read like simple C++/JS; low-level
+     control (FFI, raw pointers, asm, syscalls) is explicit and clearly marked
+     as an unsafe/trusted escape hatch.
+
+5. **Four core engineering pillars** (from the v0.11 review; see TODO):
+   **ownership/memory safety → generics → collections/iterators/algorithms →
+   error handling**, then systems capabilities and performance validation.
 
 ## 3. Current Baseline (v0.1)
 
@@ -551,6 +621,11 @@ These are intentionally left open until their step. Each will be discussed with 
 - **Collections Batch:** Resolved and implemented (see Collections Batch above). The user selected `list<T>` (not `vector`) with `push`/`pop`/`get`/`set`/`clear`/`length`/`isEmpty`/`size`, literal/constructor initialization, bounds checks, move/clone/drop ownership, and `&list<T>`/`&rw list<T>` borrows; class fields and arrays of lists remain unsupported for now.
 - **Standard Collections Batch:** Resolved and implemented in v0.9 (see Standard Collections Batch above). The user requested JS-object-like data and map/queue/set/stack/hashmap implementations; `map<K,V>`/`hashmap<K,V>`, `set<T>`, `stack<T>`, `queue<T>`, and `object<T>` were added with the APIs and ownership rules above.
 - **Collection Ergonomics Batch:** Resolved and implemented in v0.10 (see Collection Ergonomics Batch above). At the user's request, collection class fields, arrays of collections/classes, and chained member/index access/assignment were added; mutating temporaries remains rejected.
+- **Class access control (planned, user-approved direction):** per-member `public`/`private`/`protected` modifiers (e.g. `private rw int balance; public int get() { ... }`) with default `public` for backward compatibility. `private` members are accessible only inside the declaring class, `protected` in subclasses, and all remain subject to normal `ro`/`rw`/ownership/borrow rules; detailed tasks in TODO §5.1/§5.3.
+- **Inheritance and polymorphism (planned, user-approved direction):** single inheritance with simple `extends` syntax and `super(...)`; C++-style value layout with no implicit object slicing (polymorphism through `&Base`/`&rw Base` references); `virtual`/`override`/`final`/`abstract` for runtime dispatch via LLVM vtable/fat-pointer; compile-time polymorphism via future generics/interfaces with constraints; ownership/drop/borrow rules preserved. See TODO §5.3.
+- **Type system and syntax expansion (planned, user-requested):** keep C++/JS-style readable syntax and existing type aliases while adding low-level types/primitives: sized signed/unsigned ints (`i8`..`u64`, `usize`), `f32`/`f64` aliases, hex/binary/octal/underscore literals, bitwise/shift operators and documented overflow policy, `void` functions, raw pointers/`null`/slices/`unsafe`, structs/unions/C-style and tagged enums (inspected via C++/JS-style `switch`/`case`/`default`/`break`; no `match` or pattern matching), generics/traits/interfaces/constraints, `optional`/`expected` (cross-ref §2/§3), `type` aliases/function types/local inference, `sizeof`/`alignof`/`offsetof`/`static_assert`, C ABI type aliases/`extern "C"`, and later atomics/asm/syscalls. Detailed subtasks and priority order live in TODO §5.4.
+- **World-class diagnostics (planned, user-requested):** every compiler diagnostic should explain what is wrong, why (rule/ownership/borrow/type context with spans), and how to fix it with concrete code suggestions/quick fixes (Rust-like or better). Include error codes/catalog, `kavon explain`, notes/help/source snippets, move/borrow traces, did-you-mean suggestions, multi-error recovery where safe, rich runtime source locations, JSON diagnostics for tooling, and diagnostic parity in the future self-hosted compiler. Detailed checklist lives in TODO §7.0.
+- **Modern JS-style ergonomics with static types (planned, user-requested):** keep C++-style classes/types and Rust-like safety, but add typed JS conveniences: C++-style classes with bare fields plus optional `this.x`/`this->x`; typed arrow functions/closures with borrow/move capture rules and `fn(T...) -> R` function types; typed `async`/`await` (`Future<T>`/`Task<T>`, runtime model TBD); typed JS-style object literals/destructuring/spread/defaults; typed `get`/`set` accessors with `ro`/`rw` enforcement; template literals with statically typed interpolation and multiline strings; JS-style `try`/`catch`/`finally`/`throw` (error model to decide alongside `optional`/`expected`, drop-safe unwinding); enhanced casts/typecasting; extra control flow (`switch/case`, `do...while`, `for-of`/iterators, labels, ternary, optional chaining if safe); standard-library modules for algorithms/data structures/strings/IO implemented via generics. No dynamic JS coercion/prototype magic/`eval`, no `match`/pattern matching. Detailed tasks live in TODO §5.5.
 - **Step 9:** Remaining open decisions: further runtime-check/peephole optimizations, benchmark suite expansion (larger real-world and memory-heavy workloads), cross-compilation/target flags, static linking support, and further CLI build options.
 
 ## 8. Working Agreement
