@@ -17,6 +17,9 @@
 > recommended by the review. See detailed subtasks in §3, §4, §5.1, §5.2,
 > §5.2.1, §9.0, and §12.
 
+### Immediate Top Priority — `.kav` extension migration (user-requested)
+- [ ] **Promote `.kav` to primary extension now:** loader/CLI resolves `.kav` first then legacy `.my` (`libs/name.kav`, nested modules default `.kav`, extensionless JS-style imports default `.kav`); update diagnostics to report actual filenames; rename examples/demo/benchmarks/docs/tests to `.kav` with `.my` compatibility tests; update README/PLAN/TODO/demo commands/examples; ensure all existing 574 tests pass plus new `.kav`/`.my` resolution tests. (See detailed task in §5.1.)
+
 ### Pillar 1 — Complete memory safety (highest priority)
 - [ ] **Local references and lifetimes:** `&T`/`&rw T` local variables, borrow checking across blocks/branches/loops/calls, dangling-reference errors, borrow-conflict diagnostics, reassignment rules.
 - [ ] **Returned references:** function/method return references with approved lifetime syntax/elision; reject returns of locals/temporaries.
@@ -272,6 +275,7 @@ namespace imports stay supported for backward compatibility.
 - [ ] **Resolution and predictability:** deterministic module paths (no implicit search paths beyond project root + `libs/` + built-ins), deduplicated diamond imports load once, circular imports rejected, module declarations/constant order deterministic, and module-level const dependencies checked.
 - [ ] **Nested paths and multi-file projects:** nested directories (e.g. `src/math/vector.my`, `libs/utils/math.my`), extension handling (`.my` optional/default), and CLI/project entry point deciding the project root.
 - [ ] **Tests:** named exports/imports, `as` aliases, namespace alias, exported classes/constructors/methods/collections, unexported access rejection, missing export/module errors, nested paths, diamond/circular imports, duplicate exports, root-relative vs `libs/`, all diagnostics with file + line numbers; update existing library tests/docs.
+- [ ] **File extension (user-approved):** **`.kav` is the primary Kavon source/module extension** (e.g. `main.kav`, `libs/stats.kav`); `.my` remains supported as a legacy extension for backward compatibility (loader/CLI searches `.kav` first, then `.my`; JS-style imports default `.kav`, explicit extension allowed). Update examples/demo/benchmarks/docs/tests to `.kav` where appropriate while keeping legacy `.my` tests passing; diagnostics show actual filename; decide extensionless imports and conflict behavior (`.kav` priority) and test both.
 - [ ] **Public/private member modifiers (user-approved direction):** per-member `public`/`private` modifiers, e.g. `private rw int balance; public int get() { ... }`, with **default `public` for backward compatibility** (existing classes unchanged). `private` fields/methods accessible only inside the declaring class (same-class methods) and rejected from outside with clear line-numbered diagnostics; `private` does not bypass `ro`/`rw`/ownership/borrow rules. Decide and test interaction with constructors/automatic field-order construction, `clone`/drop/clone internals, exported classes, and diagnostics for accessing private members; update docs/examples.
 
 ### 5.2 Standard library
@@ -543,6 +547,19 @@ namespace imports stay supported for backward compatibility.
 - [ ] **Performance/robustness of self-hosted compiler:** compiler build time/RSS targets, large-project compilation, error recovery/diagnostics, no Python/venv needed to build Kavon once bootstrapped.
 - [ ] **Self-contained distribution:** prebuilt Stage 2 binaries/toolchain release, stdlib packaged in Kavon source, docs/tour/demo/benchmarks rebuilt using self-hosted toolchain.
 - [ ] **Keep simple C++/JS-style syntax + safety guarantees** throughout: no dynamic magic/GC; every new capability should make Kavon more capable for real systems/projects, not just add syntax.
+
+## 11.6 Later — production hardening and ecosystem gaps (do after core roadmap)
+
+> Backlog for after the core pillars/systems/self-hosting TODOs. Not immediate;
+> keep here so these gaps are not forgotten before calling Kavon production-ready.
+
+- [ ] **Tooling & ecosystem:** `kavon fmt`, `kavon lint`, LSP (completion/go-to-definition/hover/rename/diagnostics), debugger integration/debug info/stack traces, package/project manifest (`kavon.toml`), dependency manager/versioning, docs generator, REPL, `kavon init/new`; formal language specification (grammar + semantics), RFC/decision log, changelog.
+- [ ] **Platform & build completeness:** Windows/macOS/ARM support, cross-compilation/`--target` CPU flags, static linking, shared libraries/plugins, ABI stability, reproducible/deterministic builds, CI matrix, installation/packaging/release binaries, symbol visibility/export tables, debug/strip flags, huge-codebase build robustness.
+- [ ] **Security & correctness hardening:** fuzzing (lexer/parser/typechecker/codegen), property tests for borrow checker, ASAN/UBSAN/valgrind/glibc checks on native binaries, memory-safety audit of C FFI/inline asm/raw pointers/syscalls, compiler failure handling (huge files/deep recursion/malformed UTF-8), OOM/allocation-failure paths, overflow edge cases, unsafe boundary audit (aliasing/alignment/provenance/ABI).
+- [ ] **Standard library breadth:** networking (sockets/HTTP), JSON/XML/TOML, regex, compression, date/time/timezones, crypto/hashing with security disclaimers, Unicode-aware strings (beyond byte-based), advanced formatting, graphs/tries/ordered maps/sets, file handles/streams, env/process/args, path utilities, fs watchers, SIMD/vector types, atomics/fences; concurrency runtime (threads, mutex/atomics, channels, async scheduler/event loop, cancellation/timeouts).
+- [ ] **Compiler & language edge cases:** self-hosted bootstrap reproducibility + diagnostic parity; compiler performance/memory/incremental compilation/large project builds; module/package version resolution/conditional platform code; coherent error model (`optional`/`expected` vs `try/catch` vs runtime traps); generics coherence/constraints/nested & recursive instantiation/traits across modules; inheritance virtual drop/interfaces/object safety/method resolution; closure/lifetime/async captures across await/thread-safety/Send-like checks; consteval limits/termination/determinism; syntax/semantics versioning & migration policy.
+- [ ] **Performance validation:** real-world benchmarks (large projects/parsers/IO/network/collections/strings/matrix/JSON), memory/RSS/leak benchmarks, allocator strategies/custom allocators, fair C++/Rust comparisons, compile-time/RSS tracking, LTO/PGO/`-O3`/target tuning/code-size analysis.
+- [ ] **Documentation & community:** reference manual, tutorials, cookbook, example projects, testing guides, contribution guide, code of conduct, issue templates, release process, CI for tests/benchmarks/cross-platform artifacts.
 
 ## 12. Suggested implementation order (review-aligned)
 
