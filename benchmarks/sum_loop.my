@@ -1,0 +1,11 @@
+import io;
+
+int main() {
+    int_64 n = io.input_int_64();
+    rw int_64 total = 0;
+    for (rw int_64 i = 1; i <= n; i++) {
+        total += i;
+    }
+    io.print(total);
+    return 0;
+}

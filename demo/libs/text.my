@@ -1,0 +1,41 @@
+import string;
+
+const string EMPTY = "";
+
+// Repeat a string piece `count` times and return a new owned string.
+string repeat(&string piece, int count) {
+    rw string result = "";
+    for (rw int i = 0; i < count; i++) {
+        result = string.concat(result, piece);
+    }
+    return result;
+}
+
+// Pad a string on the right with spaces up to `width` bytes.
+string padRight(&string text, int width) {
+    rw string result = clone(text);
+    rw int length = string.length(text);
+    while (length < width) {
+        result = string.concat(result, " ");
+        length++;
+    }
+    return result;
+}
+
+// Draw a separator line of `width` repeated characters.
+string line(&string filler, int width) {
+    return repeat(&filler, width);
+}
+
+// Join two borrowed strings with a separator.
+string join3(&string a, &string sep, &string b) {
+    return string.concat(string.concat(a, sep), b);
+}
+
+// Return a human-readable bool.
+string yesNo(bool value) {
+    if (value) {
+        return "yes";
+    }
+    return "no";
+}

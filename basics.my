@@ -1,0 +1,34 @@
+// Basics demo: libraries, constants, classes, arrays, loops, strings, io and math.
+
+import io;
+import math;
+
+const int LIMIT = 4;
+
+class Counter {
+    rw int value;
+    int get() {
+        return value;
+    }
+    rw int add(int d) {
+        value += d;
+        return value;
+    }
+}
+
+int main() {
+    rw Counter c = Counter(0);
+    for (rw int i = 1; i <= LIMIT; i++) {
+        c.add(i);
+    }
+
+    int[] squares = [1, 4, 9, 16];
+    rw int total = c.get();
+    for (rw int i = 0; i < squares.length; i++) {
+        total += squares[i];
+    }
+
+    string label = "sum";
+    io.print(label, total, "max", math.max(3, 7), "sqrt", math.sqrt(16.0));
+    return total;
+}

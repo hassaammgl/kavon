@@ -1,0 +1,25 @@
+import io;
+
+int_64 collatz_steps(int_64 n) {
+    rw int_64 value = n;
+    rw int_64 steps = 0;
+    while (value != 1) {
+        if (value % 2 == 0) {
+            value = value / 2;
+        } else {
+            value = value * 3 + 1;
+        }
+        steps++;
+    }
+    return steps;
+}
+
+int main() {
+    int n = io.input_int();
+    rw int_64 total = 0;
+    for (rw int i = 1; i <= n; i++) {
+        total += collatz_steps(int_64(i));
+    }
+    io.print(total);
+    return 0;
+}

@@ -1,0 +1,41 @@
+// Small seed catalog for the demo library.  Each function returns a fresh
+// owned string value (or a primitive) so the root program can build its
+// class-based Book records without needing exported classes yet.
+
+const int BOOK_COUNT = 6;
+
+string titleAt(int index) {
+    if (index == 0) { return "Clean Code"; }
+    if (index == 1) { return "The Pragmatic Programmer"; }
+    if (index == 2) { return "Design Patterns"; }
+    if (index == 3) { return "The C Programming Language"; }
+    if (index == 4) { return "Introduction to Algorithms"; }
+    return "Refactoring";
+}
+
+string authorAt(int index) {
+    if (index == 0) { return "Robert C. Martin"; }
+    if (index == 1) { return "Andrew Hunt"; }
+    if (index == 2) { return "Erich Gamma"; }
+    if (index == 3) { return "Brian Kernighan"; }
+    if (index == 4) { return "Thomas Cormen"; }
+    return "Martin Fowler";
+}
+
+string categoryAt(int index) {
+    if (index == 0) { return "Software Engineering"; }
+    if (index == 1) { return "Software Engineering"; }
+    if (index == 2) { return "Architecture"; }
+    if (index == 3) { return "Systems"; }
+    if (index == 4) { return "Algorithms"; }
+    return "Architecture";
+}
+
+int copiesAt(int index) {
+    if (index == 0) { return 3; }
+    if (index == 1) { return 2; }
+    if (index == 2) { return 1; }
+    if (index == 3) { return 4; }
+    if (index == 4) { return 2; }
+    return 1;
+}

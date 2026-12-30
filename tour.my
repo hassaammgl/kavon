@@ -1,0 +1,95 @@
+import io;
+import math;
+import string;
+
+const int LIMIT = 4;
+const float_64 HALF_PI = math.PI / 2.0;
+
+class Counter {
+    rw int value;
+    string name;
+    int get() { return value; }
+    string label() { return clone(name); }
+    rw int add(int d) {
+        value += d;
+        return value;
+    }
+}
+
+int_64 wide(int_64 a, int_64 b) {
+    return a + b;
+}
+
+int main() {
+    rw int count = 3;
+    int_64 big = wide(5000000000, 7);
+    float ratio = float(3) / 2.0;
+    bool ready = count > 0 && !false;
+
+    rw int sum = 0;
+    for (rw int i = 1; i <= LIMIT; i++) {
+        if (i == 2) {
+            continue;
+        }
+        sum += i;
+    }
+
+    rw int n = 0;
+    while (n < 3) {
+        n++;
+    }
+
+    rw Counter c = Counter(10, "hits");
+    c.add(sum);
+    c.value = c.value + 1;
+
+    rw int[] values = [3, 1, 4, 1, 5];
+    values[0] = values[0] + 10;
+    rw int array_sum = 0;
+    for (rw int i = 0; i < values.length; i++) {
+        array_sum += values[i];
+    }
+
+    rw list<int> dynamic = list<int>();
+    dynamic.push(2);
+    dynamic.push(7);
+    dynamic.push(9);
+    int popped = dynamic.pop();
+    dynamic[0] = dynamic[0] + 1;
+    rw int list_sum = 0;
+    for (rw int i = 0; i < dynamic.length; i++) {
+        list_sum += dynamic[i];
+    }
+
+    rw map<string, int> scores = map<string, int>();
+    scores.set("sum", list_sum);
+    scores.set("popped", popped);
+    rw object<int> meta = object<int>();
+    meta.total = scores.get("sum");
+    meta["count"] = dynamic.length;
+    rw set<int> unique = set<int>([1, 2, 2, 3]);
+    rw stack<int> lifo = stack<int>([1, 2]);
+    rw queue<int> fifo = queue<int>([1, 2]);
+    io.print("maps", meta.total, meta["count"], unique.length);
+    io.print("collections", lifo.pop(), fifo.dequeue());
+    rw list<int>[] rows = [[1, 2], [3]];
+    rows[0].push(4);
+    rw map<string, list<int>> grouped = map<string, list<int>>();
+    grouped.set("r", clone(rows[0]));
+    io.print("chains", rows[0].length, grouped.keys()[0], grouped.get("r")[2]);
+
+    string text = string.concat("ru", "st");
+    string sub = string.substring(text, 1, 3);
+    string first = string.charAt(text, 0);
+
+    bool math_core = math.abs(-7) == 7 && math.min(3, 5) == 3 && math.max(3, 5) == 5;
+    bool math_more = math.pow(2.0, 10.0) == 1024.0 && math.floor(2.7) == 2.0 && math.ceil(2.1) == 3.0 && math.sin(0.0) == 0.0 && math.cos(0.0) == 1.0 && math.tan(0.0) == 0.0;
+
+    io.print("count", count, "big", big, "ratio", ratio, "ready", ready);
+    io.print("for_sum", sum, "while_n", n, "array_sum", array_sum);
+    io.print("list", list_sum, popped, dynamic.length);
+    io.print("class", c.get(), c.label(), c.add(1));
+    io.print("strings", text, sub, first, string.length(text), string.compare("a", "b"));
+    io.print("math", math_core, math_more, HALF_PI > 1.57);
+    return c.get();
+}

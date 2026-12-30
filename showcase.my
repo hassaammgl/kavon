@@ -1,0 +1,127 @@
+// showcase.my — how mylang v0.8 code looks today.
+// Covers: imports, const, classes, arrays, dynamic lists, loops,
+// ownership/moves, clone, borrows (& / &rw), string/math/io libraries,
+// and native-friendly code.
+
+import io;
+import math;
+import string;
+
+const int PASSES = 3;
+const float_64 TOLERANCE = 0.001;
+
+class Account {
+    string owner;
+    rw int_64 balance;
+
+    string label() {
+        return clone(owner);
+    }
+
+    rw int_64 deposit(int_64 amount) {
+        balance += amount;
+        return balance;
+    }
+}
+
+class Notebook {
+    rw list<string> notes;
+    rw map<string, int> counts;
+
+    rw int add(&string note) {
+        notes.push(clone(note));
+        counts.set("n", notes.length);
+        return notes.length;
+    }
+}
+
+string describe(&Account account) {
+    return string.concat(account.label(), "!");
+}
+
+int_64 add_interest(&rw Account account, int percent) {
+    int_64 before = account.balance;
+    int_64 bonus = (before * int_64(percent)) / int_64(100);
+    account.deposit(bonus);
+    return account.balance - before;
+}
+
+int sum_values(&int[] values) {
+    rw int total = 0;
+    for (rw int i = 0; i < values.length; i++) {
+        total += values[i];
+    }
+    return total;
+}
+
+int main() {
+    rw Account alice = Account("Alice", 1000);
+
+    // Owned strings move; clone keeps an independent copy.
+    string owner_copy = clone(alice.label());
+    string greeting = describe(&alice);
+
+    // Borrow an array read-only, then deposit each value by value/move.
+    rw int[] amounts = [50, 75, 100];
+    int deposits = sum_values(&amounts);
+    for (rw int i = 0; i < PASSES; i++) {
+        alice.deposit(int_64(amounts[i]));
+    }
+
+    // Mutable borrow of the account; interest is added inside the function.
+    int_64 bonus = add_interest(&rw alice, 5);
+
+    // string[] is move-only; clone creates an independent deep copy.
+    rw string[] tags = ["vip", "active"];
+    rw string[] tags_copy = clone(tags);
+    tags_copy[0] = "gold";
+
+    // Borrowed string arguments; nested concat temporaries are freed automatically.
+    string summary = string.concat(greeting, string.concat(" ", owner_copy));
+
+    // Dynamic list grows on the heap; owned elements drop automatically.
+    rw list<string> history = list<string>();
+    history.push("open");
+    history.push(clone(tags[0]));
+    history.push(clone(summary));
+    string latest = history.pop();
+    io.print("history", history.length, history.get(0), latest);
+
+    // Hash map, JS-style object, set, stack, and queue in action.
+    rw map<string, int> balances = map<string, int>();
+    balances.set("Alice", int(alice.balance));
+    balances.set("Bob", 42);
+    rw object<int> profile = object<int>();
+    profile.age = 30;
+    profile["score"] = balances.get("Bob");
+    rw set<string> seen = set<string>(["a", "b", "a"]);
+    rw stack<int> pending = stack<int>();
+    pending.push(1);
+    pending.push(2);
+    rw queue<string> tasks = queue<string>(["open", "close"]);
+    io.print("map", balances.get("Alice"), balances.has("Bob"));
+    io.print("object", profile.age, profile["score"], seen.length);
+    io.print("stack", pending.peek(), pending.pop());
+    io.print("queue", tasks.peek(), tasks.length);
+
+    // Collection class fields, arrays of collections, and chained access.
+    rw Notebook notebook = Notebook(list<string>(), map<string, int>());
+    notebook.add(&summary);
+    notebook.notes.push(clone(latest));
+    io.print("notebook", notebook.notes.length, notebook.notes[0],
+             notebook.counts.get("n"));
+    rw list<int>[] rows = [[1, 2], [3]];
+    rows[0].push(4);
+    io.print("rows", rows[0].length, rows[0][2], rows[1][0]);
+
+    float_64 root = math.sqrt(float_64(16.0));
+    bool close_enough = math.abs(root - 4.0) < TOLERANCE;
+    bool pi_ok = math.PI > 3.14;
+
+    io.print(summary);
+    io.print("deposits", deposits, "balance", alice.balance, "bonus", bonus);
+    io.print("tags", tags[0], tags_copy[0], tags.length, tags_copy.length);
+    io.print("root", close_enough, "pi", pi_ok);
+
+    return int(alice.balance % int_64(100));
+}

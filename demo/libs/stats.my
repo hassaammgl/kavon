@@ -1,0 +1,47 @@
+import math;
+
+// Safe percentage helper (returns 0 when total is non-positive).
+float_64 percent(int part, int total) {
+    if (total <= 0) {
+        return 0.0;
+    }
+    return (float_64(part) / float_64(total)) * 100.0;
+}
+
+// Average of three integers as a 64-bit float.
+float_64 average3(int a, int b, int c) {
+    return float_64(a + b + c) / 3.0;
+}
+
+// Clamp an integer into [low, high].
+int clamp(int value, int low, int high) {
+    if (value < low) {
+        return low;
+    }
+    if (value > high) {
+        return high;
+    }
+    return value;
+}
+
+// Safe integer square root helper based on math.sqrt.
+float_64 safeSqrt(int value) {
+    if (value <= 0) {
+        return 0.0;
+    }
+    return math.sqrt(float_64(value));
+}
+
+// Sum a fixed-size integer array.
+int arraySum(&int[] values) {
+    rw int total = 0;
+    for (rw int i = 0; i < values.length; i++) {
+        total += values[i];
+    }
+    return total;
+}
+
+// Whether a stock count is at or below the threshold.
+bool lowStock(int copies, int threshold) {
+    return copies <= threshold;
+}

@@ -1,0 +1,390 @@
+// demo/main.my — City Central Library demo for mylang v0.10.
+// Demonstrates: libraries/imports, const, classes, arrays, list, map/hashmap,
+// object, set, stack, queue, ownership, borrows (& / &rw), clone, strings,
+// math, io input/output, loops, conditionals, casts, and native builds.
+
+import io;
+import math;
+import string;
+import catalog;
+import stats;
+import text;
+
+const int MAX_LOW_STOCK_THRESHOLD = 4;
+
+class Book {
+    int id;
+    rw string title;
+    rw string author;
+    rw string category;
+    rw int total_copies;
+    rw int available;
+    rw int times_loaned;
+
+    bool isAvailable() {
+        return available > 0;
+    }
+
+    string status() {
+        if (available > 0) {
+            return "available";
+        }
+        return "checked out";
+    }
+
+    rw int checkout() {
+        if (available <= 0) {
+            return 0;
+        }
+        available--;
+        times_loaned++;
+        return 1;
+    }
+
+    rw int giveBack() {
+        if (available >= total_copies) {
+            return 0;
+        }
+        available++;
+        return 1;
+    }
+
+    rw int restock(int count) {
+        if (count <= 0) {
+            return 0;
+        }
+        total_copies += count;
+        available += count;
+        return count;
+    }
+}
+
+string bookLabel(&Book book) {
+    string title = clone(book.title);
+    string author = clone(book.author);
+    string sep = " by ";
+    return text.join3(&title, &sep, &author);
+}
+
+int lookupBook(&hashmap<int, int> index_by_id, int id) {
+    if (!index_by_id.has(id)) {
+        return -1;
+    }
+    return index_by_id.get(id);
+}
+
+int printCatalog(&list<Book> books) {
+    string dashes = "-";
+    string header_line = text.line(&dashes, 100);
+    io.print(header_line);
+    io.print("ID | Title                          | Author             | Category               | Avail | Total | Status");
+    io.print(header_line);
+    for (rw int i = 0; i < books.length; i++) {
+        string title = clone(books[i].title);
+        string author = clone(books[i].author);
+        string category = clone(books[i].category);
+        string status = books[i].status();
+        io.print(
+            books[i].id, "|",
+            text.padRight(&title, 30), "|",
+            text.padRight(&author, 18), "|",
+            text.padRight(&category, 22), "|",
+            books[i].available, "|",
+            books[i].total_copies, "|",
+            status
+        );
+    }
+    io.print(header_line);
+    return books.length;
+}
+
+int checkoutBook(
+    &rw Book book,
+    &rw object<int> counters,
+    &rw stack<string> history,
+    &rw queue<string> requests
+) {
+    if (book.checkout() == 0) {
+        return 0;
+    }
+    counters.loans = counters.loans + 1;
+    string message = string.concat("Checked out: ", book.title);
+    history.push(message);
+    string reminder = string.concat("Return reminder for ", book.title);
+    requests.push(reminder);
+    return 1;
+}
+
+int returnBook(
+    &rw Book book,
+    &rw object<int> counters,
+    &rw stack<string> history
+) {
+    if (book.giveBack() == 0) {
+        return 0;
+    }
+    counters.returns = counters.returns + 1;
+    string message = string.concat("Returned: ", book.title);
+    history.push(message);
+    return 1;
+}
+
+int restockBook(
+    &rw Book book,
+    int count,
+    &rw object<int> counters,
+    &rw stack<string> history
+) {
+    int added = book.restock(count);
+    if (added == 0) {
+        return 0;
+    }
+    counters.restocks = counters.restocks + added;
+    string message = string.concat("Restocked: ", book.title);
+    history.push(message);
+    return added;
+}
+
+int processRequest(
+    &rw queue<string> requests,
+    &rw stack<string> history,
+    &rw object<int> counters
+) {
+    if (requests.isEmpty()) {
+        return 0;
+    }
+    string request = requests.dequeue();
+    io.print("Processing:", request);
+    history.push(clone(request));
+    counters.requests = counters.requests + 1;
+    return 1;
+}
+
+int showHistory(&rw stack<string> history) {
+    if (history.isEmpty()) {
+        io.print("History is empty.");
+        return 0;
+    }
+    rw int shown = 0;
+    while (!history.isEmpty()) {
+        string entry = history.pop();
+        io.print(" -", entry);
+        shown++;
+    }
+    return shown;
+}
+
+int printSummary(
+    &list<Book> books,
+    &map<string, int> category_counts,
+    &set<string> categories,
+    &object<int> counters
+) {
+    rw int available = 0;
+    rw int total_copies = 0;
+    rw int loaned_titles = 0;
+    for (rw int i = 0; i < books.length; i++) {
+        available += books[i].available;
+        total_copies += books[i].total_copies;
+        if (books[i].times_loaned > 0) {
+            loaned_titles++;
+        }
+    }
+    float_64 utilization = stats.percent(available, total_copies);
+    float_64 root = stats.safeSqrt(available);
+    float_64 avg = stats.average3(available, total_copies, loaned_titles);
+    int clamped = stats.clamp(available, 0, total_copies);
+    io.print("Titles:", books.length, "Available copies:", available, "/", total_copies);
+    io.print(
+        "Utilization percent:", utilization,
+        "sqrt:", root,
+        "average:", avg
+    );
+    io.print(
+        "Clamped:", clamped,
+        "min:", math.min(available, total_copies),
+        "max:", math.max(available, total_copies),
+        "abs:", math.abs(available - total_copies)
+    );
+    io.print(
+        "Total loans:", counters.loans,
+        "Returns:", counters.returns,
+        "Restocked:", counters.restocks,
+        "Requests processed:", counters.requests
+    );
+    io.print("Titles ever loaned:", loaned_titles);
+
+    string dashes = "-";
+    string summary_line = text.line(&dashes, 64);
+    io.print(summary_line);
+    rw list<string> all_categories = categories.values();
+    for (rw int i = 0; i < all_categories.length; i++) {
+        string category = clone(all_categories[i]);
+        int count = category_counts.get(category);
+        io.print("Category:", category, "titles:", count);
+    }
+    return 1;
+}
+
+int printLowStock(&list<Book> books, &int[] thresholds) {
+    int threshold_sum = thresholds[0] + thresholds[1] + thresholds[2];
+    int limit = stats.clamp(thresholds[2], 1, MAX_LOW_STOCK_THRESHOLD);
+    string dashes = "-";
+    string report_line = text.line(&dashes, 64);
+    io.print(report_line);
+    io.print("Low stock report (threshold sum:", threshold_sum, "limit:", limit, ")");
+    rw int found = 0;
+    for (rw int i = 0; i < books.length; i++) {
+        if (stats.lowStock(books[i].available, limit)) {
+            string title = clone(books[i].title);
+            io.print(
+                "LOW:", title,
+                "available:", books[i].available,
+                "of", books[i].total_copies,
+                "status:", books[i].status()
+            );
+            found++;
+        }
+    }
+    if (found == 0) {
+        io.print("All titles are above the low-stock limit.");
+    }
+    io.print(report_line);
+    return found;
+}
+
+int main() {
+    // Library state uses every collection type in the language.
+    rw list<Book> books = list<Book>();
+    rw hashmap<int, int> index_by_id = hashmap<int, int>();
+    rw map<string, int> category_counts = map<string, int>();
+    rw set<string> categories = set<string>();
+    rw stack<string> history = stack<string>();
+    rw queue<string> requests = queue<string>();
+    rw object<int> counters = object<int>();
+    rw object<string> ui = object<string>();
+    rw int[] thresholds = [1, 2, 4];
+
+    counters.loans = 0;
+    counters.returns = 0;
+    counters.restocks = 0;
+    counters.requests = 0;
+    ui.library = "City Central Library";
+    ui.version = "1.0";
+
+    // Seed the catalog from libs/catalog.my.
+    for (rw int i = 0; i < catalog.BOOK_COUNT; i++) {
+        string title = catalog.titleAt(i);
+        string author = catalog.authorAt(i);
+        string category = catalog.categoryAt(i);
+        int copies = catalog.copiesAt(i);
+
+        categories.add(clone(category));
+        if (category_counts.has(category)) {
+            category_counts.set(category, category_counts.get(category) + 1);
+        } else {
+            category_counts.set(category, 1);
+        }
+
+        Book book = Book(
+            i + 1, title, author, category,
+            copies, copies, 0
+        );
+        books.push(book);
+        index_by_id.set(i + 1, books.length - 1);
+    }
+
+    int threshold_sum = stats.arraySum(&thresholds);
+    int_64 capacity_marker = int_64(threshold_sum) * int_64(1000);
+    float shelf_ratio = float(books.length) / 3.0;
+    string dashes = "-";
+    string welcome_line = text.line(&dashes, 64);
+    io.print(welcome_line);
+    io.print("Welcome to", ui.library, "v", ui.version);
+    io.print("Seeded titles:", books.length, "thresholds sum:", threshold_sum);
+    io.print("Capacity marker:", capacity_marker, "shelf ratio:", shelf_ratio);
+    io.print(welcome_line);
+
+    rw bool running = true;
+    while (running) {
+        io.print("");
+        io.print("1) Catalog  2) Search  3) Checkout  4) Return  5) Restock");
+        io.print("6) Summary  7) Low stock  8) Pending requests  9) History  0) Exit");
+        io.print("Choose an option:");
+        int choice = io.input_int();
+
+        if (choice == 0) {
+            running = false;
+        } else if (choice == 1) {
+            int shown = printCatalog(&books);
+            io.print("Catalog rows:", shown);
+        } else if (choice == 2) {
+            io.print("Enter book id:");
+            int id = io.input_int();
+            int idx = lookupBook(&index_by_id, id);
+            if (idx < 0) {
+                io.print("Book not found.");
+            } else {
+                string label = bookLabel(&books[idx]);
+                io.print("Found:", label, "available:", books[idx].isAvailable());
+            }
+        } else if (choice == 3) {
+            io.print("Enter book id:");
+            int id = io.input_int();
+            int idx = lookupBook(&index_by_id, id);
+            if (idx < 0) {
+                io.print("Book not found.");
+            } else if (checkoutBook(&rw books[idx], &rw counters, &rw history, &rw requests) == 0) {
+                io.print("No copies available for", books[idx].title);
+            } else {
+                io.print("Checked out:", books[idx].title, "remaining:", books[idx].available);
+            }
+        } else if (choice == 4) {
+            io.print("Enter book id:");
+            int id = io.input_int();
+            int idx = lookupBook(&index_by_id, id);
+            if (idx < 0) {
+                io.print("Book not found.");
+            } else if (returnBook(&rw books[idx], &rw counters, &rw history) == 0) {
+                io.print("All copies are already in for", books[idx].title);
+            } else {
+                io.print("Returned:", books[idx].title, "available:", books[idx].available);
+            }
+        } else if (choice == 5) {
+            io.print("Enter book id:");
+            int id = io.input_int();
+            io.print("Enter copies to add:");
+            int count = io.input_int();
+            int idx = lookupBook(&index_by_id, id);
+            if (idx < 0) {
+                io.print("Book not found.");
+            } else {
+                int added = restockBook(&rw books[idx], count, &rw counters, &rw history);
+                if (added == 0) {
+                    io.print("Nothing to restock.");
+                } else {
+                    io.print("Restocked copies:", added, "for", books[idx].title);
+                }
+            }
+        } else if (choice == 6) {
+            int ok = printSummary(&books, &category_counts, &categories, &counters);
+            io.print("Summary complete:", text.yesNo(ok == 1));
+        } else if (choice == 7) {
+            int low_count = printLowStock(&books, &thresholds);
+            io.print("Low stock titles:", low_count);
+        } else if (choice == 8) {
+            if (processRequest(&rw requests, &rw history, &rw counters) == 0) {
+                io.print("No pending requests.");
+            }
+        } else if (choice == 9) {
+            int shown = showHistory(&rw history);
+            io.print("History entries shown:", shown);
+        } else {
+            io.print("Unknown option. Try 0-9.");
+        }
+    }
+
+    io.print("");
+    io.print("Goodbye from", ui.library);
+    return 0;
+}
