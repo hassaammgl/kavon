@@ -1,0 +1,616 @@
+# Kavon
+
+Version 0.11 of a low-level programming language with Rust-like safety,
+C++/JavaScript-style syntax, and native code generation through LLVM
+(`llvmlite`).
+
+The long-term plan lives in [PLAN.md](PLAN.md), and the detailed remaining-work
+checklist lives in [TODO.md](TODO.md).
+
+## Native executables (v0.5+)
+
+```bash
+uv run kavon build program.my -o program   # native binary, default -O2
+./program
+```
+
+`build` compiles the source to LLVM IR, emits a native object file (PIC), and
+links it with the system linker driver (`clang`, `cc`, or `gcc`) against the
+system C library and `-lm`. The result is a standalone native executable (ELF
+on Linux): **no Python, compiler, uv, or project files are needed to run it**.
+The binary runs at native speed and only needs the normal system runtime
+libraries, like a C/Rust binary.
+
+- `main()`'s return value becomes the process exit code (`return 0` = success).
+- The binary prints only what the program prints with `io.print`; it does not
+  print the return value (C/C++ behaviour).
+- `-o <output>` / `--output <output>` sets the output path; without it the
+  compiler writes `a.out` in the current directory.
+- Optimization: `-O0`, `-O1`, `-O2` (default), `-O3`. From v0.6,
+  LLVM's default per-module IR optimization pipeline runs at the selected
+  level before target-machine codegen (the JIT `run` path also optimizes).
+- `build` is silent on success; compile errors and linker errors are printed as
+  `error: ...` with a non-zero exit code.
+- The linker driver is needed only at build time. The built executable has no
+  Python dependency.
+
+Quick JIT running is still available for development (it prints the return
+value after the program output):
+
+```bash
+uv run kavon run program.my   # JIT, prints main's return value
+uv run kavon program.my       # legacy shorthand for `run`
+```
+
+Example with `basics.my` (which returns `40`):
+
+```bash
+uv run kavon build basics.my -o basics
+./basics
+# sum 40 max 7 sqrt 4
+# echo $?  ->  40
+
+uv run kavon run basics.my
+# sum 40 max 7 sqrt 4
+# 40
+```
+
+## Current language (v0.11)
+
+### Types
+
+| Type | Meaning |
+| --- | --- |
+| `int` | signed 32-bit integer (default integer literal type) |
+| `int_64` | signed 64-bit integer |
+| `float` | IEEE 754 32-bit floating point (default float literal type) |
+| `float_64` | IEEE 754 64-bit floating point |
+| `bool` | `true` / `false` |
+| `string` | owned, immutable, move-only UTF-8 byte string |
+
+There are no implicit conversions. Integer literals take their type from
+context (`int` or `int_64`); float literals take their type from context
+(`float` or `float_64`). An integer literal never becomes a float literal:
+write `1.0`, not `1`, for a float.
+
+### Declarations
+
+```text
+int x = 10;              // read-only (ro) by default
+ro float ratio = 1.5;    // explicit read-only
+rw int count = 0;        // mutable
+const int LIMIT = 100;   // compile-time constant (global or local)
+```
+
+`const` values are evaluated at compile time from literals, other constants
+(including imported constants such as `math.PI`), operators, and casts. Global
+constants are visible only after their declaration. Function calls in constant
+initializers are not allowed yet.
+
+### Operators and casts
+
+- Arithmetic: `+`, `-`, `*`, `/` on numeric operands of the same type; `%` on
+  integer operands only.
+- Comparisons: `==`, `!=`, `<`, `>`, `<=`, `>=` return `bool`. `==` and `!=`
+  also work on `bool` and `string`; ordering comparisons do not work on strings.
+- Logical: `&&`, `||` (short-circuit), and `!` on `bool`.
+- Unary minus: `-` on numeric values.
+- Conditions in `if`, `while`, and `for` must be `bool`.
+- Explicit casts: `int(x)`, `int_64(x)`, `float(x)`, `float_64(x)`, `bool(x)`.
+  Float-to-int casts truncate toward zero and trap for NaN or out-of-range
+  values. Strings, classes, and arrays cannot be cast.
+
+Division by zero, `MIN / -1`, and float division by zero trap at run time
+instead of producing undefined behavior; the same misuse in a `const` is a
+compile-time error.
+
+### Ownership, moves, and borrows
+
+- **Copy values:** `int`, `int_64`, `float`, `float_64`, `bool`, and classes or
+  arrays built only from Copy values (e.g. `Point` with `int` fields,
+  `int[]`). Assigning/passing them copies the value.
+- **Move-only values:** `string` is an owning heap string and moves by default;
+  classes and arrays containing a `string` are move-only too. Initializing,
+  assigning, returning, or passing a move-only value by value transfers
+  ownership; using the old variable afterwards is a compile error (`use of
+  moved value`).
+- **`clone(x)`:** explicit copy for strings, arrays, and classes (also allowed
+  for Copy values). `clone(u.name)` and `clone(values[i])` copy fields/elements
+  without moving them out.
+- **No moving out of fields, array elements, or borrowed references:** use
+  `clone(u.name)`, `clone(values[i])`, or `clone(ref_value)` instead.
+- **Borrowing only in parameters:** `&T` is a read-only borrow and `&rw T` is a
+  mutable borrow. Borrows are passed explicitly at the call site and last only
+  for that call:
+
+```text
+import io;
+import string;
+
+int add(&int a, &int b) { return a + b; }
+int inc(&rw int value) { value = value + 1; return value; }
+int size(&string text) { return string.length(text); }
+int sum(&int[] values) {
+    rw int total = 0;
+    for (rw int i = 0; i < values.length; i++) {
+        total += values[i];
+    }
+    return total;
+}
+
+int main() {
+    rw int v = 1;
+    inc(&rw v);                         // mutable borrow
+    int[] xs = [1, 2, 3];
+    string s = "hello";
+    io.print(add(&v, &v), sum(&xs), size(&s));
+    return v;
+}
+```
+
+- Calling a `&T` parameter needs `&place`; calling `&rw T` needs `&rw place`
+  where the variable/field is mutable. Multiple read-only borrows of the same
+  place are allowed; a mutable borrow must be the only borrow of that place in
+  the call.
+- Borrow parameters can be scalars, `string`, classes, or arrays (`&int[]`
+  carries the runtime length). Methods implicitly borrow their receiver:
+  read-only methods borrow it with `&`, `rw` methods with `&rw`. Built-ins
+  (`io.print`, `string.*`) borrow string arguments rather than moving them.
+- User functions taking `string` **by value** consume the argument; use
+  `&string` (and `clone(...)` if returning an owned copy) to borrow instead.
+- Local reference variables, returning references, and lifetime annotations are
+  not implemented yet. Borrows only live for the duration of a call.
+
+### Libraries
+
+Libraries are imported by name and accessed through their namespace:
+
+```text
+import math;
+import string;
+import io;
+import mylib;
+
+int main() {
+    string greeting = string.concat("hello", "!");
+    io.print(greeting, math.sqrt(9.0));
+    return 0;
+}
+```
+
+**Resolution:** `import name;` first looks for `<project>/libs/<name>.my`, where
+`<project>` is the directory containing the file passed to the compiler. If no
+such file exists, the compiler-provided built-in modules `math`, `string`, and
+`io` are used. If a project has `libs/math.my`, it overrides the built-in
+`math` module. Missing libraries and circular imports are compile errors.
+
+**User libraries:** any `.my` file in `libs/` may contain top-level functions
+and constants (and internal classes). Libraries do not need `main` and may
+import other libraries. Only functions and constants are exported; classes
+inside a library are usable by that library's own functions but are not
+accessible to importers. Imported module names cannot be redeclared in the
+importing file. Errors inside a library include the file name, for example
+`libs/utils.my: line 4: ...`.
+
+There is no `from ... import`, import alias, nested library directory, or
+re-export syntax yet. `import` is top-level only. Imported functions and
+constants must always be qualified (`math.sqrt`, `mylib.answer`); unqualified
+names are not imported.
+
+#### Built-in `math` module
+
+| Function | Types | Result |
+| --- | --- | --- |
+| `math.abs(x)` | one numeric type | same type; integer `MIN` traps |
+| `math.min(a, b)`, `math.max(a, b)` | two values of the same numeric type | same type |
+| `math.sqrt(x)` | `float` or `float_64` | same type |
+| `math.pow(x, y)` | two values of the same float type | same type |
+| `math.floor(x)`, `math.ceil(x)` | `float` or `float_64` | same type |
+| `math.sin(x)`, `math.cos(x)`, `math.tan(x)` | `float` or `float_64` | same type |
+
+Constants: `math.PI` and `math.E`, both `float_64`.
+
+```text
+import math;
+float_64 p = math.pow(2.0, 10.0);   // 1024.0
+float r = math.sqrt(2.0);
+```
+
+#### Built-in `string` module
+
+| Function | Meaning |
+| --- | --- |
+| `string.length(s)` | byte length as `int` |
+| `string.isEmpty(s)` | `true` when length is zero |
+| `string.equals(a, b)` | content equality (`a == b` also works) |
+| `string.compare(a, b)` | `-1`, `0`, or `1` by lexicographic byte order |
+| `string.concat(a, b)` | new string containing `a` followed by `b` |
+| `string.charAt(s, i)` | one-byte string at index `i`; out-of-range traps with a runtime error |
+| `string.substring(s, start, length)` | new substring; invalid ranges trap with a runtime error |
+
+String lengths and indexes are **byte-based**: `string.length("é")` is `2`.
+`concat`, `charAt`, and `substring` return newly owned strings; every `string`
+value (including literals and constants when materialized) owns heap memory and
+is freed automatically when its variable/field/element goes out of scope or is
+overwritten. Out-of-range errors print a line-numbered message to stderr and
+exit with status 1.
+
+String literals support `\n`, `\t`, `\r`, `\\`, and `\"`. Strings can be stored
+in variables, fields, and arrays, passed to functions, and returned. There is no
+`+` concatenation or indexing syntax yet; use the `string` module.
+
+#### Built-in `io` module
+
+```text
+import io;
+
+io.print(1, "two", true, 1.5, int_64(5000000000));
+int a = io.input_int();
+int_64 b = io.input_int_64();
+float c = io.input_float();
+float_64 d = io.input_float_64();
+```
+
+- `io.print(...)` is a statement. Values are separated by one space and the
+  line ends with a newline. Supported values: `int`, `int_64`, `float`,
+  `float_64`, `bool`, `string`. Integers print in decimal, bools as
+  `true`/`false`, floats with C-style `%g`, strings as-is. Output is flushed
+  after every call. `io.print` has no value, so it cannot be used in an
+  expression.
+- Input functions read one whitespace-separated token. EOF or invalid input
+  prints `runtime error: line N: invalid input for io.input_int` (with the
+  actual function name) to stderr and exits with status 1.
+
+> Note: global `print(...)`, `input_int()`, `abs()`, `min()`, `max()`, and
+> `sqrt()` were removed in v0.4. Use `io.print`, `io.input_*`, and `math.*`.
+
+### Control flow
+
+```text
+if (x > 0) {
+    ...
+} else if (x == 0) {
+    ...
+} else {
+    ...
+}
+
+while (condition) {
+    ...
+}
+
+for (rw int i = 0; i < 10; i++) {
+    if (i == 3) {
+        continue;
+    }
+    if (i == 8) {
+        break;
+    }
+}
+```
+
+- `for (init; condition; step)` supports declarations or assignments in the
+  initializer, and any clause may be empty (`for (;;)`). `for`-loop variables
+  are scoped to the loop.
+- `break` and `continue` work in `while` and `for`.
+- `++` and `--` (prefix or postfix) and compound assignments (`+=`, `-=`, `*=`,
+  `/=`, `%=`) work on numeric variables, fields inside methods, and `for` steps.
+  They are statement-level operations, not general expressions. They are not
+  yet supported directly on `p.x` or `a[i]`; write `p.x = p.x + 1` or
+  `a[i] = a[i] + 1`.
+- Function and method calls can be used as statements (`p.bump(1);`,
+  `io.print(...);`); the result is discarded.
+
+### Classes
+
+```text
+class Point {
+    rw int x;
+    rw int y;
+    int sum() {
+        return x + y;
+    }
+    rw int bump(int d) {
+        x += d;
+        return x;
+    }
+}
+
+int main() {
+    rw Point p = Point(3, 4);
+    p.x = 10;
+    p.bump(1);                 // statement call
+    return p.sum();            // 15
+}
+```
+
+- Classes are C++-style value types: assignment and initialization copy the
+  whole object when it contains only Copy fields, and move it when it contains
+  a `string` field. There is no `new`, GC, inheritance, `private`, `static`, or
+  custom constructor yet.
+- Fields use normal mutability rules (`rw` or default read-only) and may be
+  scalar types or `string`. The constructor is automatic in field order:
+  `Point(3, 4)`. A method returning its own `string` field must use
+  `clone(name)`; `io.print(u.name)` borrows it without moving.
+- Inside methods, fields and other methods of the same class are accessed by
+  bare name. Methods without `rw` are read-only; `rw` methods may modify `rw`
+  fields and can only be called on `rw` objects. Field mutation from outside
+  requires a `rw` object and a `rw` field: `p.x = 10;`.
+- Classes are local value types: they cannot yet be function/method parameters,
+  return types, fields of other classes, or array elements. Member access is a
+  single level (`p.x`, `p.sum()`).
+- Classes defined inside project libraries are usable inside that library only.
+
+### Arrays
+
+```text
+rw int[] values = [1, 2, 3];
+values[1] = 20;
+for (rw int i = 0; i < values.length; i++) {
+    io.print(values[i]);
+}
+```
+
+- Fixed-size local arrays use `TYPE[] name = [e1, e2, ...];`; length is inferred
+  from the literal and stays fixed. At least one element is required.
+- `a.length` is a read-only `int`; `a[i]` is read/write with an `int` index.
+- Arrays are `ro` by default; `rw` arrays allow element and whole-array
+  assignment. Assignment copies array values.
+- Every read and write is bounds-checked. Out-of-bounds access prints
+  `runtime error: line N: array index out of bounds` to stderr and exits with
+  status 1.
+- Fixed-size arrays cannot be nested and cannot be class fields.
+
+### Dynamic lists
+
+```text
+rw list<int> values = list<int>();
+values.push(10);
+values.push(20);
+values[0] = 5;
+int last = values.pop();
+io.print(values.length, values.get(0), values.isEmpty());
+values.clear();
+```
+
+- `list<T>` is a dynamically growing, heap-allocated sequence. Supported
+  element types are primitives, `string`, classes, and nested lists such as
+  `list<list<int>>`.
+- Create an empty list with `list<T>()`, initialize from an array literal with
+  `list<T> v = [1, 2, 3];`, or pass a literal to the constructor with
+  `list<T>([1, 2, 3])`. An empty literal `[]` is allowed for lists.
+- `v.length` (and `v.size()`) returns the number of elements; `v.isEmpty()`
+  returns `bool`.
+- `v[i]` reads or writes an element with runtime bounds checks; `v.get(i)`
+  returns the element by value (deep-cloning owning elements) and `v.set(i, x)`
+  assigns one. List indexes must be `int`. Out-of-range access reports
+  `runtime error: line N: list index out of bounds` and exits with status 1.
+- Mutating methods require a `rw` list: `v.push(x)` appends a value, `v.pop()`
+  removes and returns the last value, `v.clear()` drops all elements, and
+  `v.set(i, x)` replaces an element. Popping an empty list reports
+  `runtime error: line N: cannot pop from empty list`. Read-only methods
+  (`length`, `size()`, `isEmpty()`, `get(i)`) work on read-only lists.
+- A list owns its heap buffer and is always move-only, even for Copy elements
+  such as `int`. Passing, returning, or assigning a list moves it and leaves the
+  source unusable; use `clone(v)` for an independent deep copy. Lists of
+  `string`/classes/nested lists free their elements automatically when dropped,
+  overwritten, cleared, or popped.
+- Lists work as local variables, class fields, function/method parameters and
+  return values, and as `&list<T>` / `&rw list<T>` reference parameters. Lists
+  can be moved out of variables, but moving out of `v[i]` requires `clone(v[i])`
+  for owning element types.
+- Arrays of lists and other collections can be declared as `list<int>[] rows =
+  [[1, 2], [3]];`, with chained access such as `rows[0].push(4)` and
+  `rows[0][0] = 9;`.
+
+### Maps, sets, stacks, queues, and objects (v0.9)
+
+**Hash maps (`map<K, V>` / `hashmap<K, V>`):**
+
+```text
+rw map<string, int> ages = map<string, int>();
+ages.set("Ali", 20);              // put(...) is an alias
+ages.set("Sara", 25);
+io.print(ages.get("Ali"), ages.has("Sara"), ages.length);
+ages.remove("Ali");
+ages.clear();
+rw list<string> keys = ages.keys();
+rw list<int> values = ages.values();
+```
+
+- Keys may be `string`, `int`, `int_64`, or `bool` (other key types are compile
+  errors). Values may be any supported type, including strings, classes, lists,
+  maps, sets, stacks, queues, and objects.
+- `set(k, v)`/`put(k, v)` inserts or updates, `get(k)` returns the value,
+  `has(k)`/`contains(k)`/`containsKey(k)` test membership, `remove(k)`/`delete(k)`/
+  `erase(k)` remove and return `bool`, `keys()` and `values()` return new
+  `list`s, and `length`/`size()`/`isEmpty()` inspect size.
+- Keys passed to methods are borrowed (reusable afterwards) and cloned on
+  insertion when they are `string`; values are moved when owning. Missing keys
+  in `get` fail with `runtime error: line N: map key not found`.
+- `hashmap<K, V>` is an alias for `map<K, V>`.
+
+**JS-style objects (`object<T>`):**
+
+```text
+rw object<int> obj = object<int>();
+obj.x = 10;                       // dot property syntax
+obj["y"] = 20;                    // bracket syntax
+rw string key = "z";
+obj[key] = 30;                    // dynamic string key
+io.print(obj.x, obj["y"], obj[key], obj.length);
+rw list<string> names = obj.keys();
+io.print(obj.has("x"), names.length);
+```
+
+- `object<T>` is a string-keyed map with JS-like property access. Dot reads of
+  owning values return owned copies; missing dot properties fail with
+  `runtime error: line N: object has no property 'name'`, and missing bracket
+  keys fail with `object has no matching property`.
+- It also has methods: `get`, `set`/`put`, `has`/`contains`/`containsKey`,
+  `remove`/`delete`, `clear`, `keys()`, `values()`, `size()`, `isEmpty()`, and
+  the `length` property. Property mutation requires an `rw` object. `o.length`
+  is the property count; use `o["length"]` to access a key literally named
+  `length`. Chained property/index access works, e.g. `o.inner.value = 20`,
+  `o["inner"]["other"]`, and `m.values()[0][0]`.
+
+**Sets (`set<T>`):**
+
+```text
+rw set<string> words = set<string>();
+words.add("alpha");               // insert(...) is an alias; returns bool
+words.add("alpha");               // false: already present
+io.print(words.length, words.contains("alpha"), words.has("beta"));
+words.remove("alpha");            // returns bool
+rw list<string> all = words.values(); // toList() alias
+```
+
+- Elements must be hashable (`string`, `int`, `int_64`, `bool`). `add`/`insert`
+  returns `true` only when a new element was inserted; `contains`/`has` and
+  `remove`/`delete` borrow their argument. Literal/constructor initialization
+  (`set<int> s = [1, 2, 2];`, `set<int>([1, 2])`) is supported.
+
+**Stacks and queues (`stack<T>`, `queue<T>`):**
+
+```text
+rw stack<int> st = stack<int>();
+st.push(1); st.push(2);
+io.print(st.peek(), st.top(), st.pop(), st.length);
+
+rw queue<string> q = queue<string>(["a", "b"]);
+q.enqueue("c");                   // push(...) is an alias
+io.print(q.peek(), q.front(), q.dequeue(), q.length); // pop(...) alias
+```
+
+- Stack: `push`, `pop`, `peek`/`top`, `clear`, `length`/`size()`/`isEmpty()`.
+- Queue (FIFO): `enqueue`/`push`, `dequeue`/`pop`, `peek`/`front`, `clear`,
+  `length`/`size()`/`isEmpty()`.
+- Both support literals/constructor initialization, deep `clone`, owning
+  element types, and `&T`/`&rw T` reference parameters.
+  Empty `pop`/`peek`/`dequeue` calls report line-numbered runtime errors.
+
+All collection types above are move-only, own their heap storage, free their
+elements automatically, deep-copy with `clone(v)`, reject use-after-move, and
+support `ro`/`rw` method checks. They work as local variables, class fields,
+function/method parameters/returns, references, and as fixed-array elements
+(`list<int>[]`, `map<string, int>[]`, `Point[]`, etc.). Chained member/index
+access and assignment are supported on variables, fields, array/list elements,
+object properties, and temporary method results (`m.keys()[0]`,
+`nested[0].length`, `bag.items.push(1)`, `arr[0].x = 5`); mutating methods on a
+temporary value are rejected.
+
+### Entry point and examples
+
+Every program needs `int main()` (32-bit return). `build` produces a native
+executable whose exit code is `main`'s return value; `run` JIT-executes and
+prints the return value after any `io.print` output.
+
+```bash
+uv sync
+uv run python compiler.py build basics.my -o basics
+./basics
+uv run python compiler.py run basics.my
+uv run python compiler.py example.my        # legacy shorthand = run
+```
+
+`basics.my` demonstrates libraries, constants, classes, arrays, loops, strings,
+`io.print`, and `math`. `example.my` remains a v0.1-style compatibility example.
+`tour.my` is an end-to-end tour of the current language features.
+
+## Benchmarks (Kavon vs C++ and Rust)
+
+Reproducible same-algorithm benchmarks live in [`benchmarks/`](benchmarks/).
+Run them with:
+
+```bash
+uv run python benchmarks/run_benchmarks.py
+```
+
+Measured on an Intel i5-10210U (Linux, 2026-12-28 UTC; 2 warm-up rounds +
+median of 7 CPU-pinned, interleaved runs; full tables in
+[`benchmarks/RESULTS.md`](benchmarks/RESULTS.md)):
+
+| Benchmark | Kavon -O2 | C++ clang++ -O2 | C++ g++ -O2 | Rust opt-level=3 |
+| --- | ---: | ---: | ---: | ---: |
+| `sum_loop` (500M loop; clang++ folds it to a formula) | 74.40 ms | 1.15 ms | 221.59 ms | 73.58 ms |
+| `fib` (recursive fib(40)) | 330.52 ms | 373.92 ms | 213.63 ms | 310.26 ms |
+| `prime_count` (primes ≤ 1,000,000) | 172.16 ms | 173.29 ms | 175.07 ms | 221.40 ms |
+| `collatz` (1..1,000,000 total stopping time) | 238.03 ms | 193.22 ms | 270.34 ms | 199.70 ms |
+| `array_sum` (16-element bounded array, 10M rounds) | 49.71 ms | 126.42 ms | 123.18 ms | 124.26 ms |
+
+- **Optimization (v0.6):** `build` (`-O2` default) runs LLVM's default
+  per-module new-pass-manager pipeline before codegen. Compared with v0.5,
+  Kavon -O2 became ~13.9× faster on `sum_loop`, ~1.34× on `fib`, ~1.17× on
+  `prime_count`, ~2.71× on `collatz`, and ~12.3× on `array_sum`.
+- **After ownership (v0.7):** the numeric microbenchmarks show no ownership
+  regression (within run-to-run CPU variance). Relative to Rust, Kavon is
+  1.01–1.19× slower on `sum_loop`, `fib`, and `collatz`, and faster on
+  `prime_count` (1.29×) and `array_sum` (2.50×). Vs clang++ it is faster on
+  `fib` and `array_sum`, at parity on `prime_count`, ~1.23× slower on
+  `collatz`, and much slower on `sum_loop` where clang++ replaces the loop with
+  a closed-form formula. g++ is still ~1.55× faster on `fib`. These are
+  microbenchmarks; they do not prove parity on large real-world programs.
+- **Ownership memory check:** a native mylang loop that allocates two owned
+  strings per iteration for 1,000,000 iterations completes in ~40 ms with a
+  peak RSS of ~2.0 MiB, confirming loop/temporary drops free heap strings
+  instead of leaking them.
+- **Runtime memory:** these small CPU-bound programs peak at about 2.2–2.3 MiB
+  RSS for mylang and Rust, and about 4.0 MiB for the C++ binaries (which link
+  libstdc++).
+- **Binary size:** Kavon and C++ executables are about 15.8–15.9 KiB; the
+  unstripped Rust executables are about 4.27 MiB.
+- **Compiler cost:** median build time is about 188 ms for Kavon -O2, ~118 ms
+  for clang++, ~125 ms for g++, and ~152 ms for rustc. Compiler peak RSS is
+  about 90 MiB (mylang), 103 MiB (clang++), 45 MiB (g++), and 140 MiB (rustc).
+
+## Not implemented yet
+
+Ownership/moves, borrowing, automatic string drops, and `clone(x)` are
+implemented (v0.7); compiler-backed dynamic `list<T>` collections were added in
+v0.8; `map`/`hashmap`, `set`, `stack`, `queue`, and JS-style `object<T>` in
+v0.9; and collection class fields, arrays of collections/classes, and chained
+member/index access in v0.10. Still open: local reference variables, returning
+references/lifetime annotations, partial moves from fields/elements, contracts
+(`pre`/`post`), templates/overloading, `optional`/`expected`, `consteval`,
+exporting classes from libraries, import aliases/`from` imports, maps/sets
+iteration syntax, and a larger standard library. Standalone native executables,
+the LLVM IR optimization pipeline, and the first C++/Rust benchmark suite are
+implemented; further optimizations, cross-compilation/static linking, and
+memory-heavy benchmarks remain open.
+
+## Development
+
+```bash
+uv run pytest
+```
+
+## Project layout
+
+```text
+compiler.py            CLI entry point
+src/kavon/
+  lexer.py             source text -> tokens
+  parser.py            tokens -> AST
+  ast_nodes.py         AST node definitions
+  typesys.py           types, builtin module metadata, numeric helpers
+  loader.py            root file + user library loading and import resolution
+  typechecker.py       type checking, semantic checks, constant evaluation
+  codegen.py           checked compilation -> LLVM IR
+  driver.py            compile pipeline and JIT execution
+  optimizer.py         LLVM new-pass-manager IR optimization pipeline
+  native.py            AOT object emission and native executable linking
+  cli.py               command-line interface (build / run)
+  errors.py            user-facing diagnostics (file + line)
+  tokens.py            token definitions
+  (src/mylang/ is a legacy compatibility shim for the old package/CLI name)
+basics.my              demo of the basics + libraries
+tour.my                end-to-end tour of current features
+showcase.my            v0.11-style program using ownership, borrows, classes, collections, chains
+demo/                  working multi-file Library Management CLI using all current features
+example.my             v0.1-style example
+TODO.md                detailed remaining-work checklist with sub-todos
+libs/                  optional project libraries (create it next to your file)
+benchmarks/            Kavon vs C++/Rust benchmark sources, runner, RESULTS.md
+tests/                 unit and end-to-end tests
+```
+# kavon
