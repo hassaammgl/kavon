@@ -33,7 +33,7 @@ float_64 safeSqrt(int value) {
 }
 
 // Sum a fixed-size integer array.
-int arraySum(&int[] values) {
+int arraySum(ref int[] values) {
     rw int total = 0;
     for (rw int i = 0; i < values.length; i++) {
         total += values[i];

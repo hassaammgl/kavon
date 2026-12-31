@@ -34,7 +34,7 @@ def run_cli(
 
 
 def test_compiler_shim_compiles_and_prints_the_result(tmp_path):
-    program = tmp_path / "answer.my"
+    program = tmp_path / "answer.kav"
     program.write_text("int main() { return 6 * 7; }\n")
 
     result = run_cli(str(program))
@@ -45,7 +45,7 @@ def test_compiler_shim_compiles_and_prints_the_result(tmp_path):
 
 
 def test_package_module_entry_point_works(tmp_path):
-    program = tmp_path / "answer.my"
+    program = tmp_path / "answer.kav"
     program.write_text("int main() { return 40 + 2; }\n")
 
     result = run_cli(str(program), module=True)
@@ -56,7 +56,7 @@ def test_package_module_entry_point_works(tmp_path):
 
 
 def test_cli_reports_compile_errors_with_line_numbers_on_stderr(tmp_path):
-    program = tmp_path / "broken.my"
+    program = tmp_path / "broken.kav"
     program.write_text("int main() {\n    return missing;\n}\n")
 
     result = run_cli(str(program))
@@ -67,7 +67,7 @@ def test_cli_reports_compile_errors_with_line_numbers_on_stderr(tmp_path):
 
 
 def test_cli_reports_lexer_errors_with_line_numbers(tmp_path):
-    program = tmp_path / "broken.my"
+    program = tmp_path / "broken.kav"
     program.write_text("int main() {\n    return 1 @ 2;\n}\n")
 
     result = run_cli(str(program))
@@ -75,6 +75,19 @@ def test_cli_reports_lexer_errors_with_line_numbers(tmp_path):
     assert result.returncode == 1
     assert result.stdout == ""
     assert result.stderr == "error: line 2: unexpected character '@'\n"
+
+
+def test_cli_rejects_non_kav_source_extension(tmp_path):
+    program = tmp_path / "legacy.my"
+    program.write_text("int main() { return 0; }\n")
+
+    result = run_cli(str(program))
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == (
+        f"error: source file must have the '.kav' extension: {program}\n"
+    )
 
 
 def test_cli_usage_without_arguments():
@@ -86,7 +99,7 @@ def test_cli_usage_without_arguments():
 
 
 def test_cli_print_output_comes_before_the_return_value(tmp_path):
-    program = tmp_path / "hello.my"
+    program = tmp_path / "hello.kav"
     program.write_text(
         'import io;\nint main() {\n    io.print("hello", 42);\n    return 7;\n}\n'
     )
@@ -99,7 +112,7 @@ def test_cli_print_output_comes_before_the_return_value(tmp_path):
 
 
 def test_cli_numeric_input_builtins_read_whitespace_separated_values(tmp_path):
-    program = tmp_path / "inputs.my"
+    program = tmp_path / "inputs.kav"
     program.write_text(
         "import io;\n"
         "int main() {\n"
@@ -123,7 +136,7 @@ def test_cli_numeric_input_builtins_read_whitespace_separated_values(tmp_path):
 
 @pytest.mark.parametrize("stdin_text", ["abc\n", ""])
 def test_cli_invalid_input_reports_line_and_exits_nonzero(tmp_path, stdin_text):
-    program = tmp_path / "bad_input.my"
+    program = tmp_path / "bad_input.kav"
     program.write_text(
         "import io;\nint main() {\n    int a = io.input_int();\n    return a;\n}\n"
     )
@@ -136,7 +149,7 @@ def test_cli_invalid_input_reports_line_and_exits_nonzero(tmp_path, stdin_text):
 
 
 def test_run_subcommand_jit_runs_and_prints_return_value(tmp_path):
-    program = tmp_path / "answer.my"
+    program = tmp_path / "answer.kav"
     program.write_text("int main() { return 6 * 7; }\n")
 
     result = run_cli("run", str(program))
@@ -155,7 +168,7 @@ def test_help_prints_usage_and_exits_successfully():
 
 
 def test_missing_source_file_reports_a_clear_error(tmp_path):
-    missing = tmp_path / "missing.my"
+    missing = tmp_path / "missing.kav"
 
     result = run_cli(str(missing))
 

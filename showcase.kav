@@ -1,6 +1,6 @@
-// showcase.my — how mylang v0.8 code looks today.
+// showcase.kav — how Kavon v0.11 code looks today.
 // Covers: imports, const, classes, arrays, dynamic lists, loops,
-// ownership/moves, clone, borrows (& / &rw), string/math/io libraries,
+// ownership/moves, clone, borrows (ref / rw ref), string/math/io libraries,
 // and native-friendly code.
 
 import io;
@@ -28,25 +28,25 @@ class Notebook {
     rw list<string> notes;
     rw map<string, int> counts;
 
-    rw int add(&string note) {
+    rw int add(ref string note) {
         notes.push(clone(note));
         counts.set("n", notes.length);
         return notes.length;
     }
 }
 
-string describe(&Account account) {
+string describe(ref Account account) {
     return string.concat(account.label(), "!");
 }
 
-int_64 add_interest(&rw Account account, int percent) {
+int_64 add_interest(rw ref Account account, int percent) {
     int_64 before = account.balance;
     int_64 bonus = (before * int_64(percent)) / int_64(100);
     account.deposit(bonus);
     return account.balance - before;
 }
 
-int sum_values(&int[] values) {
+int sum_values(ref int[] values) {
     rw int total = 0;
     for (rw int i = 0; i < values.length; i++) {
         total += values[i];
@@ -59,17 +59,17 @@ int main() {
 
     // Owned strings move; clone keeps an independent copy.
     string owner_copy = clone(alice.label());
-    string greeting = describe(&alice);
+    string greeting = describe(alice);
 
     // Borrow an array read-only, then deposit each value by value/move.
     rw int[] amounts = [50, 75, 100];
-    int deposits = sum_values(&amounts);
+    int deposits = sum_values(amounts);
     for (rw int i = 0; i < PASSES; i++) {
         alice.deposit(int_64(amounts[i]));
     }
 
     // Mutable borrow of the account; interest is added inside the function.
-    int_64 bonus = add_interest(&rw alice, 5);
+    int_64 bonus = add_interest(alice, 5);
 
     // string[] is move-only; clone creates an independent deep copy.
     rw string[] tags = ["vip", "active"];
@@ -106,7 +106,7 @@ int main() {
 
     // Collection class fields, arrays of collections, and chained access.
     rw Notebook notebook = Notebook(list<string>(), map<string, int>());
-    notebook.add(&summary);
+    notebook.add(summary);
     notebook.notes.push(clone(latest));
     io.print("notebook", notebook.notes.length, notebook.notes[0],
              notebook.counts.get("n"));

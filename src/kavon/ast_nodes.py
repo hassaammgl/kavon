@@ -124,6 +124,7 @@ class MemberAccess:
     receiver: Expr | None = field(
         default=None, init=False, compare=False, repr=False
     )
+    moved_from: bool = field(default=False, init=False, compare=False, repr=False)
 
 
 @dataclass(slots=True)
@@ -161,6 +162,7 @@ class Index:
     receiver: Expr | None = field(
         default=None, init=False, compare=False, repr=False
     )
+    moved_from: bool = field(default=False, init=False, compare=False, repr=False)
 
 
 @dataclass(slots=True)

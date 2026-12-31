@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Compatibility entry point for the Kavon compiler.
 
-Run ``kavon run program.my`` / ``kavon build program.my -o program`` via the
+Run ``kavon run program.kav`` / ``kavon build program.kav -o program`` via the
 installed CLI, or invoke this script directly with the same arguments. For
 example::
 
-    python compiler.py run program.my
-    python compiler.py build program.my -o program
+    python compiler.py run program.kav
+    python compiler.py build program.kav -o program
 """
 
 from __future__ import annotations

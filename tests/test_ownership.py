@@ -479,11 +479,11 @@ def test_owned_strings_are_freed_each_iteration(tmp_path):
             "line 1: cannot move 'a' into itself; use clone(a)",
         ),
         (
-            'class U { string name; }\nint main() { U u = U("a"); string s = u.name; return 0; }\n',
-            "line 2: cannot move out of field 'u.name'; use clone(u.name)",
+            'class U { string name; }\nint main() { U u = U("a"); string s = u.name; string t = u.name; return 0; }\n',
+            "line 2: use of moved value 'u.name'",
         ),
         (
-            'int main() { string[] a = ["x", "y"]; string s = a[0]; return 0; }\n',
+            'int main() { string[] a = ["x", "y"]; int i = 0; string s = a[i]; return 0; }\n',
             "line 1: cannot move out of array element 'a[...]'; use clone(a[...])",
         ),
         (

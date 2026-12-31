@@ -47,9 +47,9 @@ def load_compilation(
 ) -> Compilation:
     """Parse the root source and load any imported user libraries.
 
-    User libraries are looked up in ``<base_dir>/libs/<name>.my``. If no file
-    exists there, names in ``BUILTIN_MODULES`` resolve to compiler-provided
-    standard libraries. Missing libraries and import cycles are compile errors.
+    User libraries are looked up in ``<base_dir>/libs/<name>.kav``. If no file
+    exists, names in ``BUILTIN_MODULES`` resolve to compiler-provided standard
+    libraries. Missing libraries and import cycles are compile errors.
     """
     base = Path(base_dir).resolve() if base_dir is not None else None
     modules: dict[str, ModuleUnit] = {}
@@ -73,9 +73,9 @@ def load_compilation(
             return
 
         if base is not None:
-            path = base / "libs" / f"{name}.my"
+            path = base / "libs" / f"{name}.kav"
+            display = f"libs/{name}.kav"
             if path.is_file():
-                display = f"libs/{name}.my"
                 try:
                     text = path.read_text()
                 except OSError as error:

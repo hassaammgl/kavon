@@ -1096,6 +1096,38 @@ class Codegen:
             return
 
         if isinstance(statement, Let):
+            if isinstance(statement.var_type, RefType):
+                target_type = statement.var_type.target
+                if not isinstance(statement.value, Borrow):
+                    raise RuntimeError(
+                        "internal compiler error: reference without borrow"
+                    )
+                if (
+                    isinstance(target_type, ArrayType)
+                    and target_type.length is None
+                ):
+                    value = self._emit_borrow_argument(
+                        statement.value, scope
+                    )
+                    self._declare(
+                        scope,
+                        statement.name,
+                        self._array_ref_struct_type(target_type),
+                        value,
+                        target_type,
+                    )
+                else:
+                    pointer = self._emit_borrow_argument(
+                        statement.value, scope
+                    )
+                    self._declare_ref(
+                        scope,
+                        statement.name,
+                        self._ir_type(target_type),
+                        pointer,
+                        target_type,
+                    )
+                return
             value = self._emit_expr(statement.value, scope)
             slot = self._declare(
                 scope,
@@ -3074,6 +3106,19 @@ class Codegen:
             self.builder.store(value, pointer)
         return self.builder.load(temp)
 
+    def _emit_load_maybe_move(
+        self,
+        pointer: ir.Value,
+        lang_type: LangType,
+        moved_from: bool,
+    ) -> ir.Value:
+        value = self.builder.load(pointer)
+        if moved_from and self._is_owning_type(lang_type):
+            self.builder.store(
+                self._zero_value(self._ir_type(lang_type)), pointer
+            )
+        return value
+
     def _emit_member_access(
         self, expression: MemberAccess, scope: dict[str, VarSlot]
     ) -> ir.Value:
@@ -3140,7 +3185,11 @@ class Codegen:
                 base,
                 [ir.Constant(I32, 0), ir.Constant(I32, expression.field_index)],
             )
-            if self._is_owning_type(field_type):
+            if expression.moved_from:
+                result = self._emit_load_maybe_move(
+                    pointer, field_type, True
+                )
+            elif self._is_owning_type(field_type):
                 result = self._emit_clone_value_from_address(
                     pointer, field_type, expression.line
                 )
@@ -3181,7 +3230,9 @@ class Codegen:
             receiver,
             [ir.Constant(I32, 0), ir.Constant(I32, expression.field_index)],
         )
-        return self.builder.load(pointer)
+        return self._emit_load_maybe_move(
+            pointer, expression.ty, expression.moved_from  # type: ignore[arg-type]
+        )
 
     def _emit_member_call(
         self, expression: MemberCall, scope: dict[str, VarSlot]
@@ -3297,7 +3348,9 @@ class Codegen:
                 index = self._emit_expr(expression.index, scope)
                 self._emit_bounds_check(index, length, expression.line, kind)
                 pointer = self.builder.gep(data, [index])
-                return self.builder.load(pointer)
+                return self._emit_load_maybe_move(
+                    pointer, receiver_type.element, expression.moved_from
+                )
             value = self._emit_expr(expression.receiver, scope)
             temp_slot = self.slot_builder.alloca(
                 self._ir_type(receiver_type), name="index.receiver"
@@ -3345,7 +3398,9 @@ class Codegen:
                 "list" if isinstance(base_type, ListType) else "array",
             )
             pointer = self.builder.gep(data, [index])
-            return self.builder.load(pointer)
+            return self._emit_load_maybe_move(
+                pointer, base_type.element, expression.moved_from
+            )
         if isinstance(slot.lang_type, ObjectType):
             key, mark = self._emit_read_borrowed(expression.index, scope)
             receiver = self._local_slot(scope, expression.array)
@@ -3372,6 +3427,10 @@ class Codegen:
             self._index_kind(scope, expression.array),
         )
         pointer = self.builder.gep(data, [index])
+        if expression.moved_from:
+            return self._emit_load_maybe_move(
+                pointer, expression.ty, True  # type: ignore[arg-type]
+            )
         return self.builder.load(pointer)
 
     def _emit_unary(

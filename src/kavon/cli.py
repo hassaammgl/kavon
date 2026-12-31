@@ -11,9 +11,9 @@ from .errors import BuildError, CompileError
 from .native import DEFAULT_OPT_LEVEL, build_executable
 
 USAGE = (
-    "usage: kavon build <program.my> [-o <output>] [-O0|-O1|-O2|-O3]\n"
-    "       kavon run <program.my>\n"
-    "       kavon <program.my>\n"
+    "usage: kavon build <program.kav> [-o <output>] [-O0|-O1|-O2|-O3]\n"
+    "       kavon run <program.kav>\n"
+    "       kavon <program.kav>\n"
 )
 
 
@@ -26,8 +26,16 @@ def _read_source(path: Path) -> str:
         ) from None
 
 
+def _require_kav_source(path: Path) -> None:
+    if path.suffix != ".kav":
+        raise SystemExit(
+            f"error: source file must have the '.kav' extension: {path}"
+        )
+
+
 def _run_file(program: str) -> None:
     source_path = Path(program)
+    _require_kav_source(source_path)
     source = _read_source(source_path)
     try:
         print(run(source, base_dir=source_path.resolve().parent))
@@ -73,6 +81,7 @@ def _parse_build_args(args: Sequence[str]) -> tuple[str, str | None, int]:
 def _build(args: Sequence[str]) -> None:
     program, output, opt_level = _parse_build_args(args)
     source_path = Path(program)
+    _require_kav_source(source_path)
     output_path = Path(output) if output is not None else Path("a.out")
 
     source = _read_source(source_path)
@@ -109,7 +118,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         _run_file(args[1])
         return
 
-    # Backward-compatible shorthand: `kavon program.my` JIT-runs the program.
+    # Backward-compatible shorthand: `kavon program.kav` JIT-runs the program.
     if len(args) != 1 or args[0].startswith("-"):
         raise SystemExit(USAGE.rstrip("\n"))
     _run_file(args[0])

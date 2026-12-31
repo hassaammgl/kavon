@@ -3,8 +3,8 @@ from pathlib import Path
 from mylang import run
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLE = ROOT / "example.my"
-BASICS = ROOT / "basics.my"
+EXAMPLE = ROOT / "example.kav"
+BASICS = ROOT / "basics.kav"
 
 
 def test_example_program_compiles_and_runs():

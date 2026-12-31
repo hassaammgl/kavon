@@ -23,7 +23,7 @@ def test_user_library_functions_constants_and_calls_as_statements(tmp_path, capf
     write_project(
         tmp_path,
         {
-            "libs/greet.my": """\
+            "libs/greet.kav": """\
                 import io;
                 const string PREFIX = "Hello";
                 int add(int a, int b) {
@@ -58,14 +58,14 @@ def test_nested_and_diamond_imports(tmp_path):
     write_project(
         tmp_path,
         {
-            "libs/c.my": """\
+            "libs/c.kav": """\
                 int base() { return 5; }
                 """,
-            "libs/b.my": """\
+            "libs/b.kav": """\
                 import c;
                 int value() { return c.base() + 5; }
                 """,
-            "libs/a.my": """\
+            "libs/a.kav": """\
                 import b;
                 import c;
                 int value() { return b.value() + c.base(); }
@@ -89,7 +89,7 @@ def test_library_can_use_builtin_libraries(tmp_path, capfd):
     write_project(
         tmp_path,
         {
-            "libs/calc.my": """\
+            "libs/calc.kav": """\
                 import io;
                 import math;
                 import string;
@@ -118,7 +118,7 @@ def test_classes_defined_in_a_library_can_be_used_internally(tmp_path):
     write_project(
         tmp_path,
         {
-            "libs/shapes.my": """\
+            "libs/shapes.kav": """\
                 class Pair {
                     int a;
                     int b;
@@ -146,7 +146,7 @@ def test_project_library_overrides_the_builtin_math_module(tmp_path):
     write_project(
         tmp_path,
         {
-            "libs/math.my": """\
+            "libs/math.kav": """\
                 int double(int x) { return x + x; }
                 """
         },
@@ -178,7 +178,7 @@ def test_cli_resolves_project_libs_next_to_the_source_file(tmp_path):
     project = write_project(
         tmp_path / "project",
         {
-            "libs/util.my": """\
+            "libs/util.kav": """\
                 import io;
                 int answer() { return 42; }
                 int show(int value) {
@@ -186,7 +186,7 @@ def test_cli_resolves_project_libs_next_to_the_source_file(tmp_path):
                     return value;
                 }
                 """,
-            "main.my": """\
+            "main.kav": """\
                 import io;
                 import util;
                 int main() {
@@ -197,7 +197,7 @@ def test_cli_resolves_project_libs_next_to_the_source_file(tmp_path):
         },
     )
     result = subprocess.run(
-        [sys.executable, str(COMPILER), str(project / "main.my")],
+        [sys.executable, str(COMPILER), str(project / "main.kav")],
         capture_output=True,
         text=True,
         timeout=60,
@@ -219,13 +219,13 @@ def test_errors_inside_library_files_include_the_file_name(tmp_path):
     write_project(
         tmp_path,
         {
-            "libs/bad.my": """\
+            "libs/bad.kav": """\
                 int broken() {
                     return missing;
                 }
                 """,
-            "libs/syntax.my": "int broken( {\n",
-            "libs/outer.my": """\
+            "libs/syntax.kav": "int broken( {\n",
+            "libs/outer.kav": """\
                 import missing;
                 int f() { return 1; }
                 """,
@@ -234,15 +234,15 @@ def test_errors_inside_library_files_include_the_file_name(tmp_path):
     cases = [
         (
             "import bad;\nint main() { return 0; }\n",
-            "libs/bad.my: line 2: unknown variable 'missing'",
+            "libs/bad.kav: line 2: unknown variable 'missing'",
         ),
         (
             "import syntax;\nint main() { return 0; }\n",
-            "libs/syntax.my: line 1: expected a type, found '{'",
+            "libs/syntax.kav: line 1: expected a type, found '{'",
         ),
         (
             "import outer;\nint main() { return 0; }\n",
-            "libs/outer.my: line 1: cannot find library 'missing'",
+            "libs/outer.kav: line 1: cannot find library 'missing'",
         ),
     ]
     for source, expected in cases:
@@ -256,20 +256,20 @@ def test_circular_imports_are_rejected(tmp_path):
     write_project(
         tmp_path,
         {
-            "libs/a.my": "import b;\nint fa() { return b.fb() + 1; }\n",
-            "libs/b.my": "import a;\nint fb() { return 2; }\n",
+            "libs/a.kav": "import b;\nint fa() { return b.fb() + 1; }\n",
+            "libs/b.kav": "import a;\nint fb() { return 2; }\n",
         },
     )
     with pytest.raises(CompileError) as info:
         run("import a;\nint main() { return 0; }\n", base_dir=tmp_path)
-    assert str(info.value) == "libs/b.my: line 1: circular import involving 'a'"
+    assert str(info.value) == "libs/b.kav: line 1: circular import involving 'a'"
 
 
 def test_library_member_errors_and_unqualified_calls(tmp_path):
     write_project(
         tmp_path,
         {
-            "libs/greet.my": """\
+            "libs/greet.kav": """\
                 const string PREFIX = "Hello";
                 int add(int a, int b) { return a + b; }
                 """
@@ -308,7 +308,7 @@ def test_library_member_errors_and_unqualified_calls(tmp_path):
 
 
 def test_imported_module_names_cannot_be_redeclared(tmp_path):
-    write_project(tmp_path, {"libs/greet.my": "int f() { return 1; }\n"})
+    write_project(tmp_path, {"libs/greet.kav": "int f() { return 1; }\n"})
     cases = [
         (
             "import greet;\nint main() { int greet = 1; return 0; }\n",
@@ -327,6 +327,41 @@ def test_imported_module_names_cannot_be_redeclared(tmp_path):
         with pytest.raises(CompileError) as info:
             run(source, base_dir=tmp_path)
         assert str(info.value) == expected
+
+
+def test_kav_libraries_are_resolved_and_legacy_my_files_are_ignored(tmp_path):
+    write_project(
+        tmp_path,
+        {
+            "libs/preferred.kav": "int value() { return 42; }\n",
+            "libs/legacy.my": "int answer() { return 7; }\n",
+        },
+    )
+    source = dedent(
+        """\
+        import preferred;
+        int main() {
+            return preferred.value();
+        }
+        """
+    )
+    assert run(source, base_dir=tmp_path) == 42
+    with pytest.raises(CompileError) as info:
+        run("import legacy;\nint main() { return 0; }\n", base_dir=tmp_path)
+    assert str(info.value) == "line 1: cannot find library 'legacy'"
+
+
+def test_errors_in_kav_libraries_report_kav_filename(tmp_path):
+    write_project(
+        tmp_path,
+        {
+            "libs/broken.kav": "int f() {\n    return missing;\n}\n",
+        },
+    )
+    with pytest.raises(CompileError) as info:
+        run("import broken;\nint main() { return 0; }\n", base_dir=tmp_path)
+    assert str(info.value) == "libs/broken.kav: line 2: unknown variable 'missing'"
+    assert info.value.file == "libs/broken.kav"
 
 
 def test_root_functions_may_be_named_like_c_runtime_symbols(capfd):

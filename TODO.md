@@ -1,6 +1,6 @@
 # TODO — Remaining Work
 
-> Status: **Kavon v0.11.0** — 574 tests passing. Plan and approved decisions live in
+> Status: **Kavon v0.14.0** — 634 tests passing. Plan and approved decisions live in
 > [`PLAN.md`](PLAN.md); benchmark details live in [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md).
 >
 > Legend: `[ ]` pending, `[~]` partially done, `[x]` done, **Decision** = ask the user and get
@@ -17,15 +17,52 @@
 > recommended by the review. See detailed subtasks in §3, §4, §5.1, §5.2,
 > §5.2.1, §9.0, and §12.
 
-### Immediate Top Priority — `.kav` extension migration (user-requested)
-- [ ] **Promote `.kav` to primary extension now:** loader/CLI resolves `.kav` first then legacy `.my` (`libs/name.kav`, nested modules default `.kav`, extensionless JS-style imports default `.kav`); update diagnostics to report actual filenames; rename examples/demo/benchmarks/docs/tests to `.kav` with `.my` compatibility tests; update README/PLAN/TODO/demo commands/examples; ensure all existing 574 tests pass plus new `.kav`/`.my` resolution tests. (See detailed task in §5.1.)
+### Immediate Top Priority — `.kav` extension migration (completed v0.14)
+- [x] **`.kav` is the only source/module extension:**
+  - [x] Loader resolves only `libs/<name>.kav`; legacy `.my` library fallback removed. CLI `run`/`build` require root source `.kav` extension with clear error otherwise; legacy `.my` files are rejected/ignored.
+  - [x] Examples/demo/benchmarks/docs/tests renamed/updated to `.kav` (`basics.kav`, `example.kav`, `showcase.kav`, `tour.kav`, `demo/main.kav`, `demo/libs/*.kav`, `benchmarks/*.kav`); tests verify `.kav` resolution, `.my` library ignored, and `.my` root rejected (634 tests passing).
+  - [ ] Remaining with JS-style module system (§5.1): nested module directories default `.kav`, extensionless imports default `.kav`, explicit extension handling/conflict rules; add tests when that syntax lands.
 
-### Pillar 1 — Complete memory safety (highest priority)
-- [ ] **Local references and lifetimes:** `&T`/`&rw T` local variables, borrow checking across blocks/branches/loops/calls, dangling-reference errors, borrow-conflict diagnostics, reassignment rules.
-- [ ] **Returned references:** function/method return references with approved lifetime syntax/elision; reject returns of locals/temporaries.
-- [ ] **Partial moves:** field/element move tracking and partially-moved drop/clone semantics (or finalize/document clone-only rule); fix conservative loop move analysis.
-- [ ] **Custom Copy / Clone / Drop:** user-defined trait/interface semantics (or approve/deny scope), derive rules, safety restrictions, double-free prevention.
-- [ ] **Borrow-checker completion tests:** valid/invalid lifetimes, loop/conditional borrows, references through collections/classes, sanitizers/valgrind/fuzz checks (§4, §7).
+### Pillar 1 — Complete memory safety (highest priority, split into small sub-batches)
+
+> Do **not** implement Pillar 1 all at once. Each sub-batch below must be
+> designed, implemented, tested, and documented separately before starting the
+> next. Existing call-scoped borrows/drops moves are the baseline.
+
+#### Pillar 1A — Local references + scoped borrow checker (completed v0.12)
+- [x] **Design decision:** local reference syntax is `&T r = &x;` (read-only) / `&rw T r = &rw x;` (mutable, target must be `rw`). Reference binding itself is immutable (no rebinding to another place); assignment to a `&rw` reference writes through to its target and is rejected for `&T`. References cannot be returned or stored in fields/collections in this sub-batch; local refs work to variables, class fields, fixed-array/list elements, whole fixed arrays (`&rw int[]`), collections/classes/objects, and components can be mutated through `&rw` refs with normal field/index/method syntax.
+- [x] Parser/AST: `&T name = &place;` and `&rw T name = &rw place;` declarations (including `for` init), borrow expressions as local initializers, clear line-numbered errors for non-borrow initializer/type mismatch/unknown type/unsupported placement.
+- [x] Type checker: lexical-scope borrow records across function/method bodies, blocks, branches, loops, `for` init/step, and calls; multiple read-only borrows allowed, mutable borrow exclusive; reading/mutating/moving while borrowed rejected; disjoint class fields and literal-indexed array/list elements allowed; borrow conflicts with call borrow args/receivers/moves; local reference forwarding (`&r`) to reference params allowed; const/literal/temporary borrow rejection preserved; borrow records removed at block/loop/if scope exit; same-class/field/element places checked precisely (`p.x` vs `p.y`, `a[0]` vs `a[1]`).
+- [x] Codegen: local ref slots store a pointer to target (fat array-ref struct for unsized `&T[]`), reads/writes/field/index/method chains/assignment/drop work through refs, refs never own/free targets, existing `&T[]` fat array refs preserved, LLVM IR verified.
+- [x] Diagnostics + tests: `tests/test_local_references.py` (33 tests) covers success/failure, scopes/branches/loops, fields/elements/arrays/collections/classes/methods, call forwarding, const/literal/type errors, line-numbered diagnostics, JIT/native parity, README/PLAN/TODO/docs updated.
+- [ ] Known limitation deferred (not part of 1A): reborrowing/aliasing a *mutable* local reference (`&T r2 = &r` where `r: &rw T`) is rejected conservatively; read-only reborrow and passing local refs to function reference parameters (`&r`) work. Reborrow/lifetime refinement belongs with 1C returned references/lifetimes.
+
+#### Pillar 1B — Partial moves + loop move precision (completed v0.13)
+- [x] **Design decision:** partial moves are allowed out of class fields and fixed-array/list elements with **literal non-negative indices**, including nested paths (`u.name`, `u.point.x`, `arr[0]`, `items[0].label`, `list[0].name`). Dynamic-index element moves, object/map property moves, and bare class-field moves inside methods remain clone-only (`use clone(...)` messages preserved). Moved slots are zeroed so drops/overwrites are double-free safe; whole partially-moved values cannot be used/moved/cloned/borrowed until moved paths are reinitialized (or the whole value is reassigned).
+- [x] Type checker: per-symbol `moved_paths` tracking with prefix-aware path overlap (`p.x` vs `p.y` disjoint allowed, wildcard dynamic index conflicts conservatively), branch merging union, assignment/field/index reinitialization clearing exact/descendant paths, ancestor-moved checks, moved-use diagnostics (`use of moved value 'u.name'`, `use of partially moved value 'u'`), place-display paths.
+- [x] Loop move precision: replaced name-only loop effects with loop exit frames (`LoopFrame`): body-end state merged with `break`/`continue` snapshots and baseline state; reinitializing moved values inside loops (body or `for` step) is recognized as valid after loop, while conditional moves/unreinitialized moves/break-continue-after-move remain moved after loop. Path-level moved state propagates through nested loops/branches.
+- [x] Codegen/drop: `MemberAccess`/`Index` moved-from slots zero the exact field/element address after loading; existing recursive drops/cleanup skip zeroed slots safely; reinitialization uses existing drop-before-store; native `MALLOC_CHECK_=3` churn test passes without double-free/leak errors; LLVM IR verified.
+- [x] Tests/docs: `tests/test_partial_moves.py` (18 tests) covers fields/nested fields, arrays/lists, reinit whole/partial, branches, loops/`while`/`for` step/`break`/`continue`, borrow-sibling conflicts, dynamic-index clone-only errors, diagnostics, drop-safe churn; README/PLAN/TODO updated; full suite 627 tests passing.
+
+#### Pillar 1C — Returned references + lifetimes (separate later batch)
+- [ ] **Design decision (approved direction: Variant 1 `ref` / `rw ref` syntax):** replace user-facing `&T`/`&rw T`/`&x`/`&rw x` syntax with keyword style:
+  - Parameters: `int add(ref int a, ref int b)`, `int inc(rw ref int value)`.
+  - Locals: `ref int r = x;` (read-only borrow) and `rw ref int w = x;` (mutable borrow; target `rw` required); declaration itself induces borrow, no `&` in initializer.
+  - Calls auto-borrow lvalue arguments according to parameter type: `add(x, r)`, `inc(w)`; old `&`/`&rw` explicit borrow syntax kept as legacy/backward-compatible (old `&T` params still accept explicit `&x`, new `ref` params accept plain lvalues; disable accidental mixing with clear diagnostics).
+  - Returned references: `ref T` / `rw ref T` return types initially; lifetime elision for single input ref; explicit lightweight lifetime syntax/decision still open for multiple input refs (`ref<a> T` vs `ref<'a> T`), lifetimes on classes/methods, refs in fields/collections staged later.
+- [x] **Reference syntax migration (completed v0.14):** lexer keyword `ref`; parser supports `ref T`/`rw ref T` parameters, `ref T r = place;`/`rw ref T r = place;` locals, and plain-lvalue initializers; typechecker auto-borrows lvalue call arguments for new `ref` parameters, validates mutability/borrow conflicts, and preserves legacy `&T`/`&rw T` syntax/tests; codegen pointer/fat-array-ref lowering unchanged; demo/libs/showcase/README/PLAN/TODO migrated and `tests/test_ref_syntax.py` added (6 tests, full suite 634 passing).
+- [ ] **Pillar 1C compile-time/lifetime rules (as above):** lifetime checking across call sites/returns/branches/loops, reject returning local/temporary/field of local, tie output lifetime to correct input parameter, borrow-conflict updates; clear diagnostics.
+- [ ] Type checker: lifetime checking across call sites/returns/branches/loops, reject returning local/temporary/field of local, tie output lifetime to correct input parameter, borrow-conflict updates; clear diagnostics.
+- [ ] Codegen/tests: no runtime lifetime cost; valid/invalid lifetime matrices, references in methods/chains, loops/conditionals, cross-module/library tests, docs/spec updates.
+
+#### Pillar 1D — Custom Copy / Clone / Drop (after generics/traits/interfaces, Pillar 2)
+- [ ] **Design decision:** trait/interface syntax for `Copy`, `Clone`, `Drop`; derive/auto rules; restrictions (no custom Copy for owning resources, drop panic-free/once-only guarantees, drop order); interaction with classes/collections/arrays/maps/optional/expected.
+- [ ] Implement generic/interface-based hooks with monomorphized static dispatch; reserve naming rules (currently builtin `clone(x)`); custom resource tests (files/handles later, counters/allocations now), double-free prevention, native validation.
+- [ ] Tests/docs: Copy/Clone/Drop custom + derived, nested resources, ownership/borrow interactions, error diagnostics; update tour/showcase/README/PLAN.
+
+#### Pillar 1E — Memory-safety verification (continuous across 1A–1D)
+- [ ] Borrow-checker test matrix/property tests/fuzzing; ASAN/UBSAN/valgrind/glibc double-free/leak checks on native binaries for strings/collections/classes/arrays/partial moves/refs.
+- [ ] Ensure all previous tests pass after each sub-batch; update docs/PLAN/TODO status; do not start next sub-batch until current sub-batch is complete and verified.
 
 ### Pillar 2 — Proper generics before specialized containers
 - [ ] **Language-level generics/constraints (§3):** generic functions and classes/structs, constraint syntax, generic methods if approved, ownership/Copy/move/borrow/clone/drop instantiated per concrete type.
@@ -126,7 +163,7 @@
 - [ ] Failing pre (check line + message + exit code 1).
 - [ ] Failing post on each return path.
 - [ ] Post referencing parameters and return value; strings/arrays/classes borrowed in contracts.
-- [ ] Library function contract failure reports `libs/file.my: line N: ...` in CLI/native.
+- [ ] Library function contract failure reports `libs/file.kav: line N: ...` in CLI/native.
 - [ ] Class method contracts on read-only and `rw` methods.
 - [ ] `README.md` contracts section + examples; `PLAN.md` Step 3 marked complete.
 
@@ -206,9 +243,9 @@
 - [ ] No runtime type-erasure/dispatch overhead.
 - [ ] Verify native `-O2/-O3` builds and IR validity.
 
-### 3.5 Pure `.my` standard library migration
+### 3.5 Pure `.kav` standard library migration
 
-- [ ] Replace compiler-backed math/string helpers with generic `.my` stdlib where language features allow.
+- [ ] Replace compiler-backed math/string helpers with generic `.kav` stdlib where language features allow.
 - [ ] Keep only true intrinsics (e.g. LLVM sqrt/libm calls, C I/O) in a small internal layer.
 - [ ] Preserve existing API names (`math.abs`, `string.concat`, etc.) and tests.
 - [ ] Benchmark before/after migration.
@@ -273,9 +310,9 @@ namespace imports stay supported for backward compatibility.
   - [ ] No `default` exports; unexported names are private to their module; importing a missing/unexported name gives a clear line-numbered error.
 - [ ] **Export classes:** qualified/canonical class identities across modules, constructors, methods, fields, collection fields, reference parameters, `clone`, drop/move, and returned/parameterized class types. Imported classes from different modules with the same name must not collide.
 - [ ] **Resolution and predictability:** deterministic module paths (no implicit search paths beyond project root + `libs/` + built-ins), deduplicated diamond imports load once, circular imports rejected, module declarations/constant order deterministic, and module-level const dependencies checked.
-- [ ] **Nested paths and multi-file projects:** nested directories (e.g. `src/math/vector.my`, `libs/utils/math.my`), extension handling (`.my` optional/default), and CLI/project entry point deciding the project root.
+- [ ] **Nested paths and multi-file projects:** nested directories (e.g. `src/math/vector.kav`, `libs/utils/math.kav`), extension handling (`.kav` optional/default), and CLI/project entry point deciding the project root.
 - [ ] **Tests:** named exports/imports, `as` aliases, namespace alias, exported classes/constructors/methods/collections, unexported access rejection, missing export/module errors, nested paths, diamond/circular imports, duplicate exports, root-relative vs `libs/`, all diagnostics with file + line numbers; update existing library tests/docs.
-- [ ] **File extension (user-approved):** **`.kav` is the primary Kavon source/module extension** (e.g. `main.kav`, `libs/stats.kav`); `.my` remains supported as a legacy extension for backward compatibility (loader/CLI searches `.kav` first, then `.my`; JS-style imports default `.kav`, explicit extension allowed). Update examples/demo/benchmarks/docs/tests to `.kav` where appropriate while keeping legacy `.my` tests passing; diagnostics show actual filename; decide extensionless imports and conflict behavior (`.kav` priority) and test both.
+- [x] **File extension (implemented v0.14, user-approved):** **`.kav` is the only Kavon source/module extension** (`main.kav`, `libs/stats.kav`); legacy `.my` compatibility removed (loader reads only `libs/<name>.kav`, CLI rejects non-`.kav` root files, `.my` libraries ignored). Examples/demo/benchmarks/docs/tests migrated to `.kav`; tests for `.kav` resolution and `.my` rejection added. Remaining with JS-style imports: extensionless imports default `.kav`, explicit extension handling, nested paths.
 - [ ] **Public/private member modifiers (user-approved direction):** per-member `public`/`private` modifiers, e.g. `private rw int balance; public int get() { ... }`, with **default `public` for backward compatibility** (existing classes unchanged). `private` fields/methods accessible only inside the declaring class (same-class methods) and rejected from outside with clear line-numbered diagnostics; `private` does not bypass `ro`/`rw`/ownership/borrow rules. Decide and test interaction with constructors/automatic field-order construction, `clone`/drop/clone internals, exported classes, and diagnostics for accessing private members; update docs/examples.
 
 ### 5.2 Standard library
@@ -377,7 +414,7 @@ namespace imports stay supported for backward compatibility.
 - [ ] **Tests/docs/examples:** for each JS-style ergonomic feature cover success, type/ownership/borrow failures, line-numbered diagnostics, native/JIT parity, memory cleanup (leaks/double-free), and update README/PLAN/tour/showcase/demo. Keep C++/JS syntax simple and predictable; avoid dynamic surprises.
 
 - [ ] Formatting/printing helpers beyond `%g` default (precision/hex/bool/struct printing; user-defined formatting if approved).
-- [ ] Convert compiler-backed stdlib to `.my` source once feasible; document which functions are intrinsics.
+- [ ] Convert compiler-backed stdlib to `.kav` source once feasible; document which functions are intrinsics.
 - [ ] Standard library documentation and examples; test all error paths and memory cleanup.
 
 ---
@@ -414,7 +451,7 @@ namespace imports stay supported for backward compatibility.
 > proactive. Apply to parser, type checker, ownership/borrow checker, module
 > resolution, codegen/runtime errors, and the future self-hosted compiler.
 
-- [ ] **Structured diagnostics engine:** error code/category, severity (`error`/`warning`/`note`/`help`), file path + line + column, primary/secondary spans, source snippet with caret/underline, related labels, notes, and actionable `help:` suggestions; consistent formatting in JIT, `kavon build`, library files (`libs/file.my:line:col`), and native runtime errors.
+- [ ] **Structured diagnostics engine:** error code/category, severity (`error`/`warning`/`note`/`help`), file path + line + column, primary/secondary spans, source snippet with caret/underline, related labels, notes, and actionable `help:` suggestions; consistent formatting in JIT, `kavon build`, library files (`libs/file.kav:line:col`), and native runtime errors.
 - [ ] **Explain what/why/how-to-fix for every diagnostic:** message says what happened, a note explains the rule/context (e.g. the value was moved at line N / borrowed as `&rw` at line M / field is `ro` / key type is not hashable), and one or more concrete fixes with before/after code; never just "syntax error" or a bare line number.
 - [ ] **Fix suggestions + machine-applicable fixes:** suggest and where safe offer/applicable quick fixes: add/remove `rw`, use `clone(x)`, borrow `&x`/`&rw x`, add explicit cast, change type (`int` vs `float`), declare missing variable/function/import, use collection method (`get`/`set`/`push`/`add`), fix chained/mutability misuse, `clone(v[i])`, initialize field, add `return`, etc.; multiple fix options when ambiguous; `kavon fix`/LSP quick-fix integration later.
 - [ ] **Ownership/borrow/move diagnostics with full traces:** report exact move/borrow sites with line/column spans, borrow kind, conflicting borrows, why value is unavailable/mutable/invalid, use-after-move paths through branches/loops, loop move effects, partial-move explanation, suggested borrow/clone/scope changes; deterministic and understandable for beginners.
@@ -461,7 +498,7 @@ namespace imports stay supported for backward compatibility.
 ### 8.3 Compiler speed
 
 - [ ] Reduce Python/llvmlite startup and compile time (currently ~188 ms / ~90 MiB compiler RSS on microbenchmarks); profile lexer/parser/typechecker/codegen.
-- [ ] Avoid re-parsing/re-checking built-in stdlib each compile (precompiled module cache when stdlib becomes `.my`).
+- [ ] Avoid re-parsing/re-checking built-in stdlib each compile (precompiled module cache when stdlib becomes `.kav`).
 - [ ] Optimize large-module import loading and codegen for bigger programs.
 
 ---
@@ -516,9 +553,9 @@ namespace imports stay supported for backward compatibility.
 
 ## 11. Test and documentation debt to keep clean
 
-- [ ] Original user-supplied `example.my` was never provided; current `example.my` is a reconstructed v0.1-style example. Replace/verify if the original is supplied.
-- [ ] Keep `showcase.my`, `tour.my`, `basics.my`, and library examples updated with every syntax/ownership change.
-- [ ] Add `showcase.my` to automated example tests when convenient (currently verified manually).
+- [ ] Original user-supplied `example.kav` was never provided; current `example.kav` is a reconstructed v0.1-style example. Replace/verify if the original is supplied.
+- [ ] Keep `showcase.kav`, `tour.kav`, `basics.kav`, and library examples updated with every syntax/ownership change.
+- [ ] Add `showcase.kav` to automated example tests when convenient (currently verified manually).
 - [ ] Add ownership/string churn to official benchmark suite (currently covered by a pytest memory bound + manual measurement).
 - [ ] Keep test count and feature lists in `PLAN.md`, `README.md`, `TODO.md` synchronized.
 - [ ] Update `PLAN.md` Step 9 and Section 7 decisions as features land.
@@ -535,7 +572,7 @@ namespace imports stay supported for backward compatibility.
 > rewrite all stdlib modules in Kavon source code and reduce compiler-backed
 > code to a minimal intrinsic layer.
 
-- [ ] **Pure Kavon standard library:** implement collections (`list`, `map/hashmap`, `set`, `stack`, `queue`, `object`, deque/linked list/priority queue/tree), iterators, algorithms (`find`/`filter`/`map`/`reduce`/`sort`/binary search), strings/formatting, parsing/conversions, math, file/path I/O, error/optional helpers in `.my`/Kavon modules using language-level generics.
+- [ ] **Pure Kavon standard library:** implement collections (`list`, `map/hashmap`, `set`, `stack`, `queue`, `object`, deque/linked list/priority queue/tree), iterators, algorithms (`find`/`filter`/`map`/`reduce`/`sort`/binary search), strings/formatting, parsing/conversions, math, file/path I/O, error/optional helpers in `.kav`/Kavon modules using language-level generics.
 - [ ] **Minimal compiler/runtime intrinsic layer:** keep only true primitives/compiler-backed intrinsics (allocator/free, memory copy, I/O syscalls/C runtime hooks, LLVM/libm calls, platform primitives); document each intrinsic; user-facing features must not depend on compiler special-cases where generics/stdlib can express them.
 - [ ] **Bootstrap prerequisites:** complete memory safety, generics, error handling, file I/O, strings/text input, collections/iterators, modules/exports, extern C/FFI, CLI/process/fs access, enough low-level control to implement lexer/parser/typechecker/codegen or target emission.
 - [ ] **Self-hosted compiler stages:**

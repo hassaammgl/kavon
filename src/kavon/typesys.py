@@ -97,9 +97,16 @@ class ObjectType:
 class RefType:
     target: LangType
     mutable: bool
+    auto: bool = False
 
     @property
     def value(self) -> str:
+        if self.auto:
+            return (
+                f"rw ref {self.target.value}"
+                if self.mutable
+                else f"ref {self.target.value}"
+            )
         return f"&rw {self.target.value}" if self.mutable else f"&{self.target.value}"
 
 

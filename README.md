@@ -1,6 +1,6 @@
 # Kavon
 
-Version 0.11 of a low-level programming language with Rust-like safety,
+Version 0.14 of a low-level programming language with Rust-like safety,
 C++/JavaScript-style syntax, and native code generation through LLVM
 (`llvmlite`).
 
@@ -10,7 +10,7 @@ checklist lives in [TODO.md](TODO.md).
 ## Native executables (v0.5+)
 
 ```bash
-uv run kavon build program.my -o program   # native binary, default -O2
+uv run kavon build program.kav -o program   # native binary, default -O2
 ./program
 ```
 
@@ -38,24 +38,24 @@ Quick JIT running is still available for development (it prints the return
 value after the program output):
 
 ```bash
-uv run kavon run program.my   # JIT, prints main's return value
-uv run kavon program.my       # legacy shorthand for `run`
+uv run kavon run program.kav   # JIT, prints main's return value
+uv run kavon program.kav       # legacy shorthand for `run`
 ```
 
-Example with `basics.my` (which returns `40`):
+Example with `basics.kav` (which returns `40`):
 
 ```bash
-uv run kavon build basics.my -o basics
+uv run kavon build basics.kav -o basics
 ./basics
 # sum 40 max 7 sqrt 4
 # echo $?  ->  40
 
-uv run kavon run basics.my
+uv run kavon run basics.kav
 # sum 40 max 7 sqrt 4
 # 40
 ```
 
-## Current language (v0.11)
+## Current language (v0.14)
 
 ### Types
 
@@ -117,20 +117,22 @@ compile-time error.
 - **`clone(x)`:** explicit copy for strings, arrays, and classes (also allowed
   for Copy values). `clone(u.name)` and `clone(values[i])` copy fields/elements
   without moving them out.
-- **No moving out of fields, array elements, or borrowed references:** use
-  `clone(u.name)`, `clone(values[i])`, or `clone(ref_value)` instead.
-- **Borrowing only in parameters:** `&T` is a read-only borrow and `&rw T` is a
-  mutable borrow. Borrows are passed explicitly at the call site and last only
-  for that call:
+- **Partial moves:** owning class fields and literal-indexed array/list
+  elements can be moved out (`string s = u.name;`), zeroing the moved slot;
+  dynamic-index/object-property/bare-method-field moves and moving out of
+  borrowed references still require `clone(...)`. See Partial moves below.
+- **Borrowing (`ref` / `rw ref`):** `ref T` is a read-only borrow and
+  `rw ref T` is a mutable borrow. Calls auto-borrow lvalue arguments according
+  to the parameter type:
 
 ```text
 import io;
 import string;
 
-int add(&int a, &int b) { return a + b; }
-int inc(&rw int value) { value = value + 1; return value; }
-int size(&string text) { return string.length(text); }
-int sum(&int[] values) {
+int add(ref int a, ref int b) { return a + b; }
+int inc(rw ref int value) { value = value + 1; return value; }
+int size(ref string text) { return string.length(text); }
+int sum(ref int[] values) {
     rw int total = 0;
     for (rw int i = 0; i < values.length; i++) {
         total += values[i];
@@ -140,26 +142,107 @@ int sum(&int[] values) {
 
 int main() {
     rw int v = 1;
-    inc(&rw v);                         // mutable borrow
+    inc(v);                             // mutable borrow (auto-borrowed)
     int[] xs = [1, 2, 3];
     string s = "hello";
-    io.print(add(&v, &v), sum(&xs), size(&s));
+    io.print(add(v, v), sum(xs), size(s));
     return v;
 }
 ```
 
-- Calling a `&T` parameter needs `&place`; calling `&rw T` needs `&rw place`
-  where the variable/field is mutable. Multiple read-only borrows of the same
-  place are allowed; a mutable borrow must be the only borrow of that place in
-  the call.
-- Borrow parameters can be scalars, `string`, classes, or arrays (`&int[]`
-  carries the runtime length). Methods implicitly borrow their receiver:
-  read-only methods borrow it with `&`, `rw` methods with `&rw`. Built-ins
-  (`io.print`, `string.*`) borrow string arguments rather than moving them.
+- A `ref T` parameter takes a borrowable lvalue (variable, field, array/list
+  element, or local reference); `rw ref T` requires a mutable place (`rw`
+  variable, writable field/element, or `rw ref` reference). Literals and
+  temporary expressions cannot be borrowed. Multiple read-only borrows of the
+  same place are allowed; a mutable borrow must be the only borrow of that
+  place in the call.
+- Reference parameters can be scalars, `string`, classes, arrays (`ref int[]`
+  carries the runtime length), and collections. Methods implicitly borrow their
+  receiver; read-only methods borrow it read-only, `rw` methods mutably.
+  Built-ins (`io.print`, `string.*`) borrow string arguments rather than moving
+  them.
 - User functions taking `string` **by value** consume the argument; use
-  `&string` (and `clone(...)` if returning an owned copy) to borrow instead.
-- Local reference variables, returning references, and lifetime annotations are
-  not implemented yet. Borrows only live for the duration of a call.
+  `ref string` (and `clone(...)` if returning an owned copy) to borrow instead.
+- Legacy `&T` / `&rw T` parameters and explicit `&x` / `&rw x` call/local
+  borrows remain accepted for backward compatibility.
+#### Partial moves (v0.13)
+
+```text
+class User {
+    rw string name;
+    int score;
+}
+int main() {
+    rw User u = User("Ali", 7);
+    string name = u.name;      // moves u.name out; u.score/u.other still usable
+    // string again = u.name;  // error: use of moved value 'u.name'
+    u.name = "Bob";            // reinitializes the moved field (rw required)
+    string again = u.name;     // allowed again
+    return 0;
+}
+```
+
+- Owning fields of classes and literal-indexed elements of fixed arrays/lists
+  can be moved out (`u.name`, `u.point.x`, `arr[0]`, `items[0].label`). The
+  moved slot is zeroed so later drops/overwrites are safe.
+- Moved paths are tracked precisely: `u.other` remains usable after moving
+  `u.name`; `arr[1]` remains usable after moving `arr[0]`; assigning/reinitializing
+  the moved path clears its moved state. Assigning a whole partially-moved
+  variable/field also reinitializes it (old zeroed slots drop safely).
+- Using a partially-moved value as a whole is rejected (`use of partially moved
+  value 'u'`), as is moving/cloning/borrowing it; use only unaffected fields/
+  elements until reinitialized. Branch moves merge conservatively.
+- Loop move analysis is path-sensitive: moving and reinitializing a value inside
+  a `for`/`while` body (or a `for` step) is valid after the loop; conditional
+  moves without reinitialization, `break`/`continue` after a move without
+  reinitialization still leave it moved after the loop.
+- Dynamic-index element moves (`a[i]`), object/map property moves, and bare
+  class-field moves inside methods remain clone-only (`use clone(...)`), as do
+  moving out of borrowed references/local refs. Copy types are not affected.
+
+#### Local references (v0.14 `ref` syntax)
+
+```text
+int main() {
+    rw int x = 10;
+    if (true) {
+        ref int r = x;          // read-only local reference
+        rw ref int w = x;       // mutable local reference (x must be rw)
+        w = 20;
+        w += 5;
+    }
+    return x;                   // 25
+}
+```
+
+- Syntax: `ref T name = place;` (read-only) and `rw ref T name = place;`
+  (mutable; target `rw` required). The initializer must be a plain place (no
+  `&` marker). The reference binding itself is not rebound; assigning to a
+  `rw ref` writes through to its target, while assigning to a `ref` is rejected
+  (`read-only reference`).
+- Targets can be variables, class fields (`rw ref int px = p.x;`), fixed-array/
+  list elements (`rw ref int x = a[0];`), whole fixed arrays
+  (`rw ref int[] r = nums;`), collections, classes, and nested chains
+  (`rw ref list<int> items = bag.items;`).
+- Borrow checker checks across lexical scopes, blocks, `if` branches, `while`/
+  `for` bodies, `for` init/step scopes, and calls. Multiple read-only borrows
+  are allowed; a mutable borrow is exclusive. Reading, mutating, moving,
+  re-borrowing, or passing to conflicting calls while borrowed is rejected with
+  line-numbered errors such as `cannot change 'x' while it is borrowed` or
+  `cannot use 'x' while it is mutably borrowed`.
+- Disjoint class fields (`rw ref int r = p.x;` vs `p.y`) and literal-indexed
+  array/list elements (`rw ref int r = a[0];` vs `a[1]`) are allowed. Borrows
+  automatically end when the reference variable's block/loop scope exits.
+  References never own their targets, so no extra drop/free happens; assigning
+  through a `rw ref` reference to an owning target drops the old target value
+  before storing the new one.
+- Passing local references to reference parameters works via auto-borrow
+  (`get(r)`); read-only local references can be reborrowed read-only. Reborrowing
+  a mutable local reference (`ref int r2 = r` where `r: rw ref int`) is rejected
+  conservatively for now. Returning references, lifetime annotations, and
+  references stored in fields/collections are planned for later sub-batches.
+- Legacy `&T` / `&rw T` parameters and `&T r = &x;` / `&rw T r = &rw x;` local
+  syntax remain accepted for backward compatibility.
 
 ### Libraries
 
@@ -178,20 +261,22 @@ int main() {
 }
 ```
 
-**Resolution:** `import name;` first looks for `<project>/libs/<name>.my`, where
+**Resolution:** `import name;` looks for `<project>/libs/<name>.kav`, where
 `<project>` is the directory containing the file passed to the compiler. If no
 such file exists, the compiler-provided built-in modules `math`, `string`, and
-`io` are used. If a project has `libs/math.my`, it overrides the built-in
+`io` are used. If a project has `libs/math.kav`, it overrides the built-in
 `math` module. Missing libraries and circular imports are compile errors.
 
-**User libraries:** any `.my` file in `libs/` may contain top-level functions
+**User libraries:** any `.kav` file in `libs/` may contain top-level functions
 and constants (and internal classes). Libraries do not need `main` and may
 import other libraries. Only functions and constants are exported; classes
 inside a library are usable by that library's own functions but are not
 accessible to importers. Imported module names cannot be redeclared in the
 importing file. Errors inside a library include the file name, for example
-`libs/utils.my: line 4: ...`.
+`libs/utils.kav: line 4: ...`.
 
+Source files use the **`.kav`** extension only (`.my` files are rejected and
+legacy `.my` libraries are not loaded).
 There is no `from ... import`, import alias, nested library directory, or
 re-export syntax yet. `import` is top-level only. Imported functions and
 constants must always be qualified (`math.sqrt`, `mylib.answer`); unqualified
@@ -396,9 +481,9 @@ values.clear();
   `string`/classes/nested lists free their elements automatically when dropped,
   overwritten, cleared, or popped.
 - Lists work as local variables, class fields, function/method parameters and
-  return values, and as `&list<T>` / `&rw list<T>` reference parameters. Lists
-  can be moved out of variables, but moving out of `v[i]` requires `clone(v[i])`
-  for owning element types.
+  return values, and as `ref list<T>` / `rw ref list<T>` reference parameters.
+  Owning elements can be moved out of literal-indexed elements (`string s =
+  v[0];`); dynamic-index moves require `clone(v[i])`.
 - Arrays of lists and other collections can be declared as `list<int>[] rows =
   [[1, 2], [3]];`, with chained access such as `rows[0].push(4)` and
   `rows[0][0] = 9;`.
@@ -486,7 +571,7 @@ io.print(q.peek(), q.front(), q.dequeue(), q.length); // pop(...) alias
 - Queue (FIFO): `enqueue`/`push`, `dequeue`/`pop`, `peek`/`front`, `clear`,
   `length`/`size()`/`isEmpty()`.
 - Both support literals/constructor initialization, deep `clone`, owning
-  element types, and `&T`/`&rw T` reference parameters.
+  element types, and `ref`/`rw ref` reference parameters.
   Empty `pop`/`peek`/`dequeue` calls report line-numbered runtime errors.
 
 All collection types above are move-only, own their heap storage, free their
@@ -507,15 +592,15 @@ prints the return value after any `io.print` output.
 
 ```bash
 uv sync
-uv run python compiler.py build basics.my -o basics
+uv run python compiler.py build basics.kav -o basics
 ./basics
-uv run python compiler.py run basics.my
-uv run python compiler.py example.my        # legacy shorthand = run
+uv run python compiler.py run basics.kav
+uv run python compiler.py example.kav        # legacy shorthand = run
 ```
 
-`basics.my` demonstrates libraries, constants, classes, arrays, loops, strings,
-`io.print`, and `math`. `example.my` remains a v0.1-style compatibility example.
-`tour.my` is an end-to-end tour of the current language features.
+`basics.kav` demonstrates libraries, constants, classes, arrays, loops, strings,
+`io.print`, and `math`. `example.kav` remains a v0.1-style compatibility example.
+`tour.kav` is an end-to-end tour of the current language features.
 
 ## Benchmarks (Kavon vs C++ and Rust)
 
@@ -568,15 +653,17 @@ median of 7 CPU-pinned, interleaved runs; full tables in
 Ownership/moves, borrowing, automatic string drops, and `clone(x)` are
 implemented (v0.7); compiler-backed dynamic `list<T>` collections were added in
 v0.8; `map`/`hashmap`, `set`, `stack`, `queue`, and JS-style `object<T>` in
-v0.9; and collection class fields, arrays of collections/classes, and chained
-member/index access in v0.10. Still open: local reference variables, returning
-references/lifetime annotations, partial moves from fields/elements, contracts
-(`pre`/`post`), templates/overloading, `optional`/`expected`, `consteval`,
-exporting classes from libraries, import aliases/`from` imports, maps/sets
-iteration syntax, and a larger standard library. Standalone native executables,
-the LLVM IR optimization pipeline, and the first C++/Rust benchmark suite are
-implemented; further optimizations, cross-compilation/static linking, and
-memory-heavy benchmarks remain open.
+v0.9; collection class fields, arrays of collections/classes, and chained
+member/index access in v0.10; local references/scoped borrow checking in v0.12;
+partial moves/loop move precision in v0.13; and keyword `ref`/`rw ref` syntax
+with `.kav`-only files in v0.14. Still open: returned references/lifetime
+annotations, custom Copy/Clone/Drop, contracts (`pre`/`post`),
+templates/generics, `optional`/`expected`, `consteval`, exporting classes from
+libraries, JS-style `export`/`from`/`as` imports, maps/sets iteration syntax,
+and a larger standard library. Standalone native executables, the LLVM IR
+optimization pipeline, and the first C++/Rust benchmark suite are implemented;
+further optimizations, cross-compilation/static linking, and memory-heavy
+benchmarks remain open.
 
 ## Development
 
@@ -603,11 +690,11 @@ src/kavon/
   errors.py            user-facing diagnostics (file + line)
   tokens.py            token definitions
   (src/mylang/ is a legacy compatibility shim for the old package/CLI name)
-basics.my              demo of the basics + libraries
-tour.my                end-to-end tour of current features
-showcase.my            v0.11-style program using ownership, borrows, classes, collections, chains
+basics.kav              demo of the basics + libraries
+tour.kav                end-to-end tour of current features
+showcase.kav            v0.14-style program using ownership, borrows, classes, collections, chains
 demo/                  working multi-file Library Management CLI using all current features
-example.my             v0.1-style example
+example.kav             v0.1-style example
 TODO.md                detailed remaining-work checklist with sub-todos
 libs/                  optional project libraries (create it next to your file)
 benchmarks/            Kavon vs C++/Rust benchmark sources, runner, RESULTS.md

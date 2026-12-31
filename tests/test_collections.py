@@ -296,12 +296,12 @@ def test_list_bounds_and_empty_pop_runtime_errors():
             "line 1: use of moved value 'a'",
         ),
         (
-            'int main() { rw list<string> a = ["x"]; string s = a[0]; return 0; }\n',
+            'int main() { rw list<string> a = ["x"]; int i = 0; string s = a[i]; return 0; }\n',
             "line 1: cannot move out of list element 'a[...]'; use clone(a[...])",
         ),
         (
             'int main() { rw list<string> a = ["x"]; a.push(a[0]); return 0; }\n',
-            "line 1: cannot move out of list element 'a[...]'; use clone(a[...])",
+            "line 1: cannot move 'a' while it is borrowed in this call",
         ),
         (
             "int main() { rw list<int> a = [1]; a = a; return 0; }\n",

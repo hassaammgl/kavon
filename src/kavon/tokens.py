@@ -23,6 +23,7 @@ KEYWORDS = frozenset(
         "map",
         "object",
         "queue",
+        "ref",
         "return",
         "set",
         "stack",

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Sequence
 
 from .ast_nodes import (
@@ -83,6 +83,24 @@ class Symbol:
     moved: bool = False
     is_ref: bool = False
     ref_mutable: bool = False
+    borrow_id: int | None = None
+    ref_place: tuple[str, ...] | None = None
+    moved_paths: set[tuple[str, ...]] = field(default_factory=set)
+
+
+@dataclass(slots=True)
+class LoopFrame:
+    exit_moved: dict[str, bool] = field(default_factory=dict)
+    exit_paths: dict[str, set[tuple[str, ...]]] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class BorrowRecord:
+    id: int
+    place: tuple[str, ...]
+    mutable: bool
+    owner: str
+    line: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,6 +172,9 @@ class TypeChecker:
         self._current_method: MethodInfo | None = None
         self._loop_depth = 0
         self._loop_move_effects: list[set[str]] = []
+        self._loop_states: list[LoopFrame] = []
+        self._borrow_scopes: list[list[BorrowRecord]] = []
+        self._next_borrow_id = 0
 
     # ------------------------------------------------------------------
     # Ownership helpers
@@ -193,7 +214,9 @@ class TypeChecker:
     def _canonicalize_type(self, var_type: LangType, line: int) -> LangType:
         if isinstance(var_type, RefType):
             return RefType(
-                self._canonicalize_type(var_type.target, line), var_type.mutable
+                self._canonicalize_type(var_type.target, line),
+                var_type.mutable,
+                var_type.auto,
             )
         if isinstance(var_type, ListType):
             return ListType(self._canonicalize_type(var_type.element, line))
@@ -237,6 +260,407 @@ class TypeChecker:
 
     def _canonicalize_param_type(self, var_type: LangType, line: int) -> LangType:
         return self._canonicalize_type(var_type, line)
+
+    def _place_path_name(
+        self, name: str, scope: dict[str, Symbol]
+    ) -> tuple[str, ...] | None:
+        field = self._get_field(name)
+        if field is not None:
+            return ("self", name)
+        symbol = scope.get(name)
+        if symbol is None:
+            return None
+        if symbol.is_ref and symbol.ref_place is not None:
+            return symbol.ref_place
+        return (name,)
+
+    @staticmethod
+    def _index_place_token(index: Expr) -> str:
+        if isinstance(index, IntLiteral):
+            return f"[{index.value}]"
+        if isinstance(index, StringLiteral):
+            return f"[{index.value!r}]"
+        return "[]"
+
+    def _place_path(
+        self, expression: Expr, scope: dict[str, Symbol]
+    ) -> tuple[str, ...] | None:
+        if isinstance(expression, Variable):
+            return self._place_path_name(expression.name, scope)
+        if isinstance(expression, MemberAccess):
+            if expression.namespace_constant:
+                return None
+            if expression.receiver is not None:
+                base = self._place_path(expression.receiver, scope)
+            else:
+                base = self._place_path_name(expression.object, scope)
+            if base is None:
+                return None
+            if expression.object_property:
+                return base + (expression.member,)
+            if expression.class_name is not None or expression.field_index >= 0:
+                return base + (expression.member,)
+            return base
+        if isinstance(expression, Index):
+            if expression.receiver is not None:
+                base = self._place_path(expression.receiver, scope)
+            else:
+                base = self._place_path_name(expression.array, scope)
+            if base is None:
+                return None
+            return base + (self._index_place_token(expression.index),)
+        return None
+
+    @staticmethod
+    def _places_overlap(
+        first: tuple[str, ...], second: tuple[str, ...]
+    ) -> bool:
+        shorter = min(len(first), len(second))
+        return first[:shorter] == second[:shorter]
+
+    @staticmethod
+    def _place_display(place: tuple[str, ...]) -> str:
+        if place and place[0] == "self":
+            return ".".join(place[1:]) or "self"
+        return ".".join(place)
+
+    def _active_borrows(self) -> list[BorrowRecord]:
+        records: list[BorrowRecord] = []
+        for scope in self._borrow_scopes:
+            records.extend(scope)
+        return records
+
+    def _place_borrow_check(
+        self,
+        place: tuple[str, ...],
+        mode: str,
+        line: int,
+        *,
+        exclude_borrow_id: int | None = None,
+    ) -> None:
+        display = self._place_display(place)
+        for record in self._active_borrows():
+            if exclude_borrow_id is not None and record.id == exclude_borrow_id:
+                continue
+            if not self._places_overlap(place, record.place):
+                continue
+            conflict = False
+            if mode in ("read", "borrow_ro"):
+                conflict = record.mutable
+            else:
+                conflict = True
+            if not conflict:
+                continue
+            if mode == "read":
+                message = f"cannot use '{display}' while it is mutably borrowed"
+            elif mode == "move":
+                message = f"cannot move '{display}' while it is borrowed"
+            elif mode == "write":
+                message = f"cannot change '{display}' while it is borrowed"
+            elif mode == "borrow_ro":
+                message = (
+                    f"cannot borrow '{display}' as read-only while it is "
+                    "mutably borrowed"
+                )
+            else:
+                message = (
+                    f"cannot mutably borrow '{display}' while it is already "
+                    "borrowed"
+                )
+            raise CompileError(message, line=line)
+
+    def _add_borrow(
+        self, place: tuple[str, ...], mutable: bool, owner: str, line: int
+    ) -> int:
+        borrow_id = self._next_borrow_id
+        self._next_borrow_id += 1
+        record = BorrowRecord(borrow_id, place, mutable, owner, line)
+        if not self._borrow_scopes:
+            self._borrow_scopes.append([])
+        self._borrow_scopes[-1].append(record)
+        return borrow_id
+
+    @staticmethod
+    def _root_variable_name(expression: Expr) -> str | None:
+        if isinstance(expression, Variable):
+            return expression.name
+        if isinstance(expression, MemberAccess):
+            if expression.receiver is not None:
+                return TypeChecker._root_variable_name(expression.receiver)
+            return expression.object or None
+        if isinstance(expression, Index):
+            if expression.receiver is not None:
+                return TypeChecker._root_variable_name(expression.receiver)
+            return expression.array or None
+        return None
+
+    def _root_ref_borrow_id(
+        self, expression: Expr, scope: dict[str, Symbol]
+    ) -> int | None:
+        root_name = self._root_variable_name(expression)
+        if root_name is None:
+            return None
+        symbol = scope.get(root_name)
+        if symbol is not None and symbol.is_ref and symbol.borrow_id is not None:
+            return symbol.borrow_id
+        return None
+
+    def _check_place_access(
+        self,
+        expression: Expr,
+        mode: str,
+        scope: dict[str, Symbol],
+        line: int,
+    ) -> None:
+        place = self._place_path(expression, scope)
+        if place is None:
+            return
+        exclude = self._root_ref_borrow_id(expression, scope)
+        self._place_borrow_check(
+            place, mode, line, exclude_borrow_id=exclude
+        )
+
+    def _check_place_access_extra(
+        self,
+        expression: Expr,
+        extra: tuple[str, ...],
+        mode: str,
+        scope: dict[str, Symbol],
+        line: int,
+    ) -> None:
+        place = self._place_path(expression, scope)
+        if place is None:
+            return
+        exclude = self._root_ref_borrow_id(expression, scope)
+        self._place_borrow_check(
+            place + extra, mode, line, exclude_borrow_id=exclude
+        )
+
+    def _check_named_place(
+        self,
+        name: str,
+        scope: dict[str, Symbol],
+        extra: tuple[str, ...],
+        mode: str,
+        line: int,
+    ) -> None:
+        place = self._place_path_name(name, scope)
+        if place is None:
+            return
+        symbol = scope.get(name)
+        exclude = (
+            symbol.borrow_id
+            if symbol is not None and symbol.is_ref
+            else None
+        )
+        self._place_borrow_check(
+            place + extra, mode, line, exclude_borrow_id=exclude
+        )
+
+    def _move_path_info(
+        self, expression: Expr, scope: dict[str, Symbol]
+    ) -> tuple[str, Symbol, tuple[str, ...]] | None:
+        if isinstance(expression, Variable):
+            if self._get_field(expression.name) is not None:
+                return None
+            symbol = scope.get(expression.name)
+            if symbol is None or symbol.is_const or symbol.is_ref:
+                return None
+            return expression.name, symbol, ()
+        if isinstance(expression, MemberAccess):
+            if expression.namespace_constant or expression.object_property:
+                return None
+            if expression.list_length or expression.array_length is not None:
+                if expression.receiver is not None:
+                    return self._move_path_info(expression.receiver, scope)
+                if self._get_field(expression.object) is not None:
+                    return None
+                symbol = scope.get(expression.object)
+                if symbol is None or symbol.is_const or symbol.is_ref:
+                    return None
+                return expression.object, symbol, ()
+            if expression.class_name is None or expression.field_index < 0:
+                return None
+            if expression.receiver is not None:
+                base = self._move_path_info(expression.receiver, scope)
+                if base is None:
+                    return None
+                root, symbol, path = base
+                return root, symbol, path + (expression.member,)
+            if self._get_field(expression.object) is not None:
+                return None
+            symbol = scope.get(expression.object)
+            if symbol is None or symbol.is_const or symbol.is_ref:
+                return None
+            return expression.object, symbol, (expression.member,)
+        if isinstance(expression, Index):
+            if expression.receiver is not None:
+                receiver_type = expression.receiver.ty
+                if isinstance(receiver_type, ObjectType):
+                    return None
+                base = self._move_path_info(expression.receiver, scope)
+                if base is None:
+                    return None
+            else:
+                symbol = scope.get(expression.array)
+                if (
+                    symbol is None
+                    or symbol.is_const
+                    or symbol.is_ref
+                    or not isinstance(symbol.var_type, (ArrayType, ListType))
+                ):
+                    return None
+                base = (expression.array, symbol, ())
+            if (
+                not isinstance(expression.index, IntLiteral)
+                or expression.index.value < 0
+            ):
+                return None
+            root, symbol, path = base
+            return root, symbol, path + (f"[{expression.index.value}]",)
+        return None
+
+    @staticmethod
+    def _moved_token_match(first: str, second: str) -> bool:
+        return first == second or first == "[]" or second == "[]"
+
+    def _moved_paths_overlap(
+        self, first: tuple[str, ...], second: tuple[str, ...]
+    ) -> bool:
+        shorter = min(len(first), len(second))
+        for index in range(shorter):
+            if not self._moved_token_match(first[index], second[index]):
+                return False
+        return True
+
+    def _check_moved_use(
+        self, expression: Expr, scope: dict[str, Symbol], line: int
+    ) -> None:
+        info = self._move_path_info(expression, scope)
+        if info is None:
+            return
+        root, symbol, path = info
+        if symbol.moved:
+            raise CompileError(f"use of moved value '{root}'", line=line)
+        for moved_path in symbol.moved_paths:
+            if self._moved_paths_overlap(path, moved_path):
+                if path == ():
+                    raise CompileError(
+                        f"use of partially moved value '{root}'", line=line
+                    )
+                display = self._display_expression(expression)
+                raise CompileError(
+                    f"use of moved value '{display}'", line=line
+                )
+
+    def _try_partial_move(
+        self, expression: Expr, scope: dict[str, Symbol], line: int
+    ) -> bool:
+        info = self._move_path_info(expression, scope)
+        if info is None:
+            return False
+        root, symbol, path = info
+        if symbol.moved:
+            raise CompileError(f"use of moved value '{root}'", line=line)
+        for moved_path in symbol.moved_paths:
+            if self._moved_paths_overlap(path, moved_path):
+                display = self._display_expression(expression)
+                raise CompileError(
+                    f"use of moved value '{display}'", line=line
+                )
+        self._check_place_access(expression, "move", scope, line)
+        expression.moved_from = True  # type: ignore[attr-defined]
+        symbol.moved_paths.add(path)
+        return True
+
+    def _assignment_target_info(
+        self, statement: Stmt, scope: dict[str, Symbol]
+    ) -> tuple[Symbol, tuple[str, ...]] | None:
+        if isinstance(statement, FieldAssign):
+            if statement.object_property or statement.class_name is None:
+                return None
+            if statement.receiver is not None:
+                base = self._move_path_info(statement.receiver, scope)
+                if base is None:
+                    return None
+                _root, symbol, path = base
+                return symbol, path + (statement.field_name,)
+            symbol = scope.get(statement.object)
+            if symbol is None or symbol.is_const or symbol.is_ref:
+                return None
+            return symbol, (statement.field_name,)
+        if isinstance(statement, IndexAssign):
+            if statement.receiver is not None:
+                if not isinstance(
+                    statement.receiver.ty, (ArrayType, ListType)
+                ):
+                    return None
+                base = self._move_path_info(statement.receiver, scope)
+                if base is None:
+                    return None
+                _root, symbol, path = base
+            else:
+                symbol = scope.get(statement.array)
+                if (
+                    symbol is None
+                    or symbol.is_const
+                    or symbol.is_ref
+                    or not isinstance(symbol.var_type, (ArrayType, ListType))
+                ):
+                    return None
+                path = ()
+            if (
+                not isinstance(statement.index, IntLiteral)
+                or statement.index.value < 0
+            ):
+                return None
+            return symbol, path + (f"[{statement.index.value}]",)
+        return None
+
+    def _prepare_assignment_target(
+        self, statement: Stmt, scope: dict[str, Symbol]
+    ) -> tuple[Symbol, tuple[str, ...]] | None:
+        info = self._assignment_target_info(statement, scope)
+        if info is None:
+            return None
+        symbol, path = info
+        if symbol.moved:
+            raise CompileError(
+                f"use of moved value '{self._place_display(path)}'",
+                line=statement.line,
+            )
+        for moved_path in symbol.moved_paths:
+            if len(moved_path) < len(path) and (
+                self._moved_paths_overlap(
+                    path[: len(moved_path)], moved_path
+                )
+            ):
+                raise CompileError(
+                    f"use of moved value '{self._place_display(moved_path)}'",
+                    line=statement.line,
+                )
+        return info
+
+    def _finish_assignment_reinit(
+        self, statement: Stmt, scope: dict[str, Symbol]
+    ) -> None:
+        info = self._prepare_assignment_target(statement, scope)
+        self._apply_assignment_reinit(info)
+
+    def _apply_assignment_reinit(
+        self, info: tuple[Symbol, tuple[str, ...]] | None
+    ) -> None:
+        if info is None:
+            return
+        symbol, path = info
+        symbol.moved_paths = {
+            moved_path
+            for moved_path in symbol.moved_paths
+            if not (
+                len(moved_path) >= len(path)
+                and moved_path[: len(path)] == path
+            )
+        }
 
     def _is_place_expression(self, expression: Expr) -> bool:
         if isinstance(expression, Variable):
@@ -327,8 +751,46 @@ class TypeChecker:
         if self._loop_move_effects:
             self._loop_move_effects[-1].add(name)
 
+    def _record_loop_exit(self, scope: dict[str, Symbol]) -> None:
+        if not self._loop_states:
+            return
+        frame = self._loop_states[-1]
+        for name, symbol in scope.items():
+            if symbol.is_const:
+                continue
+            if symbol.moved:
+                frame.exit_moved[name] = True
+            frame.exit_paths.setdefault(name, set()).update(
+                symbol.moved_paths
+            )
+
+    def _merge_loop_result(
+        self,
+        scope: dict[str, Symbol],
+        result_scope: dict[str, Symbol],
+        frame: LoopFrame,
+    ) -> None:
+        for name, symbol in scope.items():
+            if symbol.is_const:
+                continue
+            result_symbol = result_scope.get(name)
+            moved = (
+                symbol.moved
+                or frame.exit_moved.get(name, False)
+                or (result_symbol.moved if result_symbol is not None else False)
+            )
+            paths = set(symbol.moved_paths)
+            paths.update(frame.exit_paths.get(name, set()))
+            if result_symbol is not None:
+                paths.update(result_symbol.moved_paths)
+            symbol.moved = moved
+            symbol.moved_paths = paths
+
     def _clone_scope(self, scope: dict[str, Symbol]) -> dict[str, Symbol]:
-        return {name: replace(symbol) for name, symbol in scope.items()}
+        return {
+            name: replace(symbol, moved_paths=set(symbol.moved_paths))
+            for name, symbol in scope.items()
+        }
 
     def _merge_fallthrough_state(
         self,
@@ -347,6 +809,11 @@ class TypeChecker:
                 for state in falling
             ]
             symbol.moved = any(moved_states)
+            paths: set[tuple[str, ...]] = set(symbol.moved_paths)
+            for state in falling:
+                if name in state:
+                    paths.update(state[name].moved_paths)
+            symbol.moved_paths = paths
 
     # ------------------------------------------------------------------
     # Module checking
@@ -531,6 +998,9 @@ class TypeChecker:
         self._current_class = None
         self._current_method = None
         self._loop_depth = 0
+        self._loop_states = []
+        self._borrow_scopes = []
+        self._next_borrow_id = 0
 
         self._loop_move_effects = []
         scope = self._clone_scope(global_scope)
@@ -566,6 +1036,9 @@ class TypeChecker:
         self._current_class = class_info
         self._current_method = method_info
         self._loop_depth = 0
+        self._loop_states = []
+        self._borrow_scopes = []
+        self._next_borrow_id = 0
         try:
             self._loop_move_effects = []
             scope = self._clone_scope(global_scope)
@@ -687,15 +1160,17 @@ class TypeChecker:
         """Check a block in a child scope; return how control leaves it and state."""
         scope = self._clone_scope(outer)
         termination: Termination = None
-
-        for statement in body:
-            if termination is not None:
-                raise CompileError(
-                    self._unreachable_message(termination), line=statement.line
-                )
-            termination = self._check_statement(statement, scope, return_type)
-
-        return termination, scope
+        self._borrow_scopes.append([])
+        try:
+            for statement in body:
+                if termination is not None:
+                    raise CompileError(
+                        self._unreachable_message(termination), line=statement.line
+                    )
+                termination = self._check_statement(statement, scope, return_type)
+            return termination, scope
+        finally:
+            self._borrow_scopes.pop()
 
     def _check_const_decl(self, declaration: ConstDecl, scope: dict[str, Symbol]) -> None:
         # Match the v0.1 diagnostic order: check the initializer before the
@@ -718,6 +1193,44 @@ class TypeChecker:
             expected, mutable=False, is_const=True, const_value=value
         )
 
+    def _check_ref_let(
+        self, statement: Let, declared: RefType, scope: dict[str, Symbol]
+    ) -> None:
+        value = statement.value
+        if not isinstance(value, Borrow):
+            raise CompileError(
+                f"reference '{statement.name}' must be initialized with a "
+                "borrow such as '&x' or '&rw x'",
+                line=statement.line,
+            )
+        expected = RefType(declared.target, declared.mutable, declared.auto)
+        operand_type, _base_name, place = self._check_borrow_operand(
+            value, expected, scope, from_local_ref=True
+        )
+        actual_ref = RefType(operand_type, value.mutable, declared.auto)
+        if not self._ref_types_match(actual_ref, expected):
+            raise CompileError(
+                f"cannot initialize reference '{statement.name}' of type "
+                f"{declared.value} with {actual_ref.value}",
+                line=statement.line,
+            )
+        if self._name_taken(statement.name, scope):
+            raise CompileError(
+                f"'{statement.name}' already declared", line=statement.line
+            )
+        borrow_id = self._add_borrow(
+            place, declared.mutable, statement.name, statement.line
+        )
+        scope[statement.name] = Symbol(
+            declared.target,
+            mutable=declared.mutable,
+            is_ref=True,
+            ref_mutable=declared.mutable,
+            borrow_id=borrow_id,
+            ref_place=place,
+        )
+        value.ty = expected
+
     def _check_statement(
         self,
         statement: Stmt,
@@ -738,6 +1251,9 @@ class TypeChecker:
             self._check_not_imported(statement.name, statement.line)
             declared = self._canonicalize_type(statement.var_type, statement.line)
             statement.var_type = declared
+            if isinstance(declared, RefType):
+                self._check_ref_let(statement, declared, scope)
+                return None
 
             actual = self._check_expr(statement.value, scope, expected=declared)
             bound_type = declared
@@ -773,6 +1289,9 @@ class TypeChecker:
             target_type, field = self._lookup_write(
                 statement.name, scope, statement.line
             )
+            self._check_named_place(
+                statement.name, scope, (), "write", statement.line
+            )
             target_symbol = scope.get(statement.name) if field is None else None
             if (
                 target_symbol is not None
@@ -795,11 +1314,16 @@ class TypeChecker:
                 )
             if target_symbol is not None and not target_symbol.is_ref:
                 target_symbol.moved = False
+                target_symbol.moved_paths.clear()
             statement.ty = target_type
+            self._finish_assignment_reinit(statement, scope)
             return None
 
         if isinstance(statement, CompoundAssign):
             target_type, _ = self._lookup_write(statement.name, scope, statement.line)
+            self._check_named_place(
+                statement.name, scope, (), "write", statement.line
+            )
             op = statement.op[0]
             if target_type not in NUMERIC_TYPES or (
                 op == "%" and target_type in FLOAT_TYPES
@@ -817,10 +1341,14 @@ class TypeChecker:
                     line=statement.line,
                 )
             statement.ty = target_type
+            self._finish_assignment_reinit(statement, scope)
             return None
 
         if isinstance(statement, IncDec):
             target_type, _ = self._lookup_write(statement.name, scope, statement.line)
+            self._check_named_place(
+                statement.name, scope, (), "write", statement.line
+            )
             if target_type not in NUMERIC_TYPES:
                 raise CompileError(
                     f"operator '{statement.op}' is not defined for type "
@@ -828,15 +1356,26 @@ class TypeChecker:
                     line=statement.line,
                 )
             statement.ty = target_type
+            self._finish_assignment_reinit(statement, scope)
             return None
 
         if isinstance(statement, FieldAssign):
             if statement.receiver is not None:
                 obj_type = self._check_expr(
-                    statement.receiver, scope, consume=False
+                    statement.receiver,
+                    scope,
+                    consume=False,
+                    navigation=True,
                 )
                 self._ensure_mutable_place(
                     statement.receiver, scope, statement.line
+                )
+                self._check_place_access_extra(
+                    statement.receiver,
+                    (statement.field_name,),
+                    "write",
+                    scope,
+                    statement.line,
                 )
                 if isinstance(obj_type, ObjectType):
                     if statement.field_name == "length":
@@ -856,6 +1395,7 @@ class TypeChecker:
                         )
                     statement.object_property = True
                     statement.ty = obj_type.value_type
+                    self._finish_assignment_reinit(statement, scope)
                     return None
                 if isinstance(obj_type, ClassType):
                     class_info = self._all_classes[obj_type.name]
@@ -893,6 +1433,7 @@ class TypeChecker:
                     statement.class_name = class_info.name
                     statement.field_index = index
                     statement.ty = field.var_type
+                    self._finish_assignment_reinit(statement, scope)
                     return None
                 raise CompileError(
                     f"type {obj_type.value} has no fields",
@@ -916,6 +1457,13 @@ class TypeChecker:
                 raise CompileError(
                     f"use of moved value '{statement.object}'", line=statement.line
                 )
+            self._check_named_place(
+                statement.object,
+                scope,
+                (statement.field_name,),
+                "write",
+                statement.line,
+            )
             obj_type = symbol.var_type
             if isinstance(
                 obj_type,
@@ -944,6 +1492,7 @@ class TypeChecker:
                     )
                 statement.object_property = True
                 statement.ty = obj_type.value_type
+                self._finish_assignment_reinit(statement, scope)
                 return None
             if not isinstance(obj_type, ClassType):
                 raise CompileError(
@@ -986,15 +1535,26 @@ class TypeChecker:
             statement.class_name = class_info.name
             statement.field_index = index
             statement.ty = field.var_type
+            self._finish_assignment_reinit(statement, scope)
             return None
 
         if isinstance(statement, IndexAssign):
             if statement.receiver is not None:
                 receiver_type = self._check_expr(
-                    statement.receiver, scope, consume=False
+                    statement.receiver,
+                    scope,
+                    consume=False,
+                    navigation=True,
                 )
                 self._ensure_mutable_place(
                     statement.receiver, scope, statement.line
+                )
+                self._check_place_access_extra(
+                    statement.receiver,
+                    (self._index_place_token(statement.index),),
+                    "write",
+                    scope,
+                    statement.line,
                 )
                 if isinstance(receiver_type, ObjectType):
                     key_type = self._check_expr(
@@ -1022,6 +1582,7 @@ class TypeChecker:
                             line=statement.line,
                         )
                     statement.ty = receiver_type.value_type
+                    self._finish_assignment_reinit(statement, scope)
                     return None
                 is_list = isinstance(receiver_type, ListType)
                 if not isinstance(receiver_type, (ArrayType, ListType)):
@@ -1064,6 +1625,7 @@ class TypeChecker:
                 if isinstance(receiver_type, ArrayType):
                     statement.array_length = receiver_type.length
                 statement.ty = element_type
+                self._finish_assignment_reinit(statement, scope)
                 return None
             symbol = scope.get(statement.array)
             if symbol is None:
@@ -1087,6 +1649,13 @@ class TypeChecker:
                 raise CompileError(
                     f"use of moved value '{statement.array}'", line=statement.line
                 )
+            self._check_named_place(
+                statement.array,
+                scope,
+                (self._index_place_token(statement.index),),
+                "write",
+                statement.line,
+            )
             if isinstance(symbol.var_type, ObjectType):
                 if not symbol.mutable:
                     raise CompileError(
@@ -1126,6 +1695,7 @@ class TypeChecker:
                         line=statement.line,
                     )
                 statement.ty = symbol.var_type.value_type
+                self._finish_assignment_reinit(statement, scope)
                 return None
             is_list = isinstance(symbol.var_type, ListType)
             if not isinstance(symbol.var_type, (ArrayType, ListType)):
@@ -1165,6 +1735,7 @@ class TypeChecker:
             if isinstance(symbol.var_type, ArrayType):
                 statement.array_length = symbol.var_type.length
             statement.ty = element_type
+            self._finish_assignment_reinit(statement, scope)
             return None
 
         if isinstance(statement, ExprStmt):
@@ -1174,11 +1745,13 @@ class TypeChecker:
         if isinstance(statement, Break):
             if self._loop_depth == 0:
                 raise CompileError("'break' outside a loop", line=statement.line)
+            self._record_loop_exit(scope)
             return "break"
 
         if isinstance(statement, Continue):
             if self._loop_depth == 0:
                 raise CompileError("'continue' outside a loop", line=statement.line)
+            self._record_loop_exit(scope)
             return "continue"
 
         if isinstance(statement, If):
@@ -1200,46 +1773,53 @@ class TypeChecker:
 
         if isinstance(statement, While):
             self._check_condition(statement.condition, scope, "while", statement.line)
-            effects: set[str] = set()
-            self._loop_move_effects.append(effects)
+            frame = LoopFrame()
+            self._loop_states.append(frame)
             self._loop_depth += 1
             try:
-                self._check_block(statement.body, scope, return_type)
+                _body_termination, body_scope = self._check_block(
+                    statement.body, scope, return_type
+                )
             finally:
                 self._loop_depth -= 1
-                self._loop_move_effects.pop()
-            for name in effects:
-                if name in scope:
-                    scope[name].moved = True
-                    self._record_move_effect(name)
+                self._loop_states.pop()
+            self._merge_loop_result(scope, body_scope, frame)
             return None
 
         if isinstance(statement, For):
             for_scope = self._clone_scope(scope)
-            if statement.init is not None:
-                self._check_statement(statement.init, for_scope, return_type)
-                for name, symbol in scope.items():
-                    if name in for_scope:
-                        symbol.moved = for_scope[name].moved
-            effects = set()
-            self._loop_move_effects.append(effects)
-            if statement.condition is not None:
-                self._check_condition(
-                    statement.condition, for_scope, "for", statement.line
-                )
-            self._loop_depth += 1
+            self._borrow_scopes.append([])
             try:
-                self._check_block(statement.body, for_scope, return_type)
-                if statement.step is not None:
-                    self._check_statement(statement.step, for_scope, return_type)
+                if statement.init is not None:
+                    self._check_statement(statement.init, for_scope, return_type)
+                    for name, symbol in scope.items():
+                        if name in for_scope:
+                            symbol.moved = for_scope[name].moved
+                            symbol.moved_paths = set(
+                                for_scope[name].moved_paths
+                            )
+                frame = LoopFrame()
+                self._loop_states.append(frame)
+                if statement.condition is not None:
+                    self._check_condition(
+                        statement.condition, for_scope, "for", statement.line
+                    )
+                self._loop_depth += 1
+                try:
+                    _body_termination, body_scope = self._check_block(
+                        statement.body, for_scope, return_type
+                    )
+                    if statement.step is not None:
+                        self._check_statement(
+                            statement.step, body_scope, return_type
+                        )
+                finally:
+                    self._loop_depth -= 1
+                    self._loop_states.pop()
+                self._merge_loop_result(scope, body_scope, frame)
+                return None
             finally:
-                self._loop_depth -= 1
-                self._loop_move_effects.pop()
-            for name in effects:
-                if name in scope:
-                    scope[name].moved = True
-                    self._record_move_effect(name)
-            return None
+                self._borrow_scopes.pop()
 
         raise AssertionError(f"unknown statement node: {statement!r}")
 
@@ -1268,6 +1848,7 @@ class TypeChecker:
         expected: LangType | None = None,
         negated_literal: bool = False,
         consume: bool = True,
+        navigation: bool = False,
     ) -> LangType:
         if isinstance(expression, IntLiteral):
             var_type = expected if expected in INTEGER_TYPES else Type.INT
@@ -1369,6 +1950,9 @@ class TypeChecker:
                         f"use clone({expression.name})",
                         line=expression.line,
                     )
+                self._check_place_access(
+                    expression, "read", scope, expression.line
+                )
                 return var_type
             if symbol.is_const:
                 return var_type
@@ -1377,6 +1961,7 @@ class TypeChecker:
                     f"use of moved value '{expression.name}'",
                     line=expression.line,
                 )
+            self._check_moved_use(expression, scope, expression.line)
             if symbol.is_ref and isinstance(var_type, ArrayType) and consume:
                 raise CompileError(
                     f"cannot use array reference '{expression.name}' as a value; "
@@ -1390,9 +1975,16 @@ class TypeChecker:
                         f"use clone({expression.name})",
                         line=expression.line,
                     )
+                self._check_place_access(
+                    expression, "move", scope, expression.line
+                )
                 symbol.moved = True
                 expression.moved_from = True
                 self._record_move_effect(expression.name)
+            else:
+                self._check_place_access(
+                    expression, "read", scope, expression.line
+                )
             return var_type
 
         if isinstance(expression, Borrow):
@@ -1439,13 +2031,15 @@ class TypeChecker:
             return self._check_binary(expression, scope, expected)
 
         if isinstance(expression, MemberAccess):
-            return self._check_member_access(expression, scope, consume)
+            return self._check_member_access(
+                expression, scope, consume, navigation
+            )
 
         if isinstance(expression, MemberCall):
             return self._check_member_call(expression, scope, expected)
 
         if isinstance(expression, Index):
-            return self._check_index(expression, scope, consume)
+            return self._check_index(expression, scope, consume, navigation)
 
         raise AssertionError(f"unknown expression node: {expression!r}")
 
@@ -1515,16 +2109,24 @@ class TypeChecker:
 
         for index, (arg, param_type) in enumerate(zip(args, param_types), start=1):
             if isinstance(param_type, RefType):
+                if param_type.auto and not isinstance(arg, Borrow):
+                    synthetic = Borrow(
+                        arg, param_type.mutable, getattr(arg, "line", line)
+                    )
+                    args[index - 1] = synthetic
+                    arg = synthetic
                 if not isinstance(arg, Borrow):
                     raise CompileError(
                         f"argument {index} of '{full_name}' expects "
                         f"{param_type.value}; pass a borrow such as '&x' or '&rw x'",
                         line=line,
                     )
-                target_type, base_name = self._check_borrow_operand(
+                target_type, base_name, _place = self._check_borrow_operand(
                     arg, param_type, scope
                 )
-                actual_ref = RefType(target_type, arg.mutable)
+                actual_ref = RefType(
+                    target_type, arg.mutable, param_type.auto
+                )
                 if not self._ref_types_match(actual_ref, param_type):
                     raise CompileError(
                         f"argument {index} of '{full_name}' expects "
@@ -1582,10 +2184,25 @@ class TypeChecker:
                     f"{param_type.value}, found {actual.value}",
                     line=line,
                 )
+            root_name = self._root_variable_name(arg)
+            if (
+                root_name is not None
+                and (root_name in borrow_ro or root_name in borrow_rw)
+                and self._is_owning_type(actual)
+            ):
+                raise CompileError(
+                    f"cannot move '{root_name}' while it is borrowed in this call",
+                    line=line,
+                )
 
     def _check_borrow_operand(
-        self, borrow: Borrow, expected: RefType, scope: dict[str, Symbol]
-    ) -> tuple[LangType, str]:
+        self,
+        borrow: Borrow,
+        expected: RefType,
+        scope: dict[str, Symbol],
+        *,
+        from_local_ref: bool = False,
+    ) -> tuple[LangType, str, tuple[str, ...]]:
         operand = borrow.operand
         if not isinstance(operand, (Variable, MemberAccess, Index)):
             raise CompileError(
@@ -1692,8 +2309,22 @@ class TypeChecker:
                 )
             base_name = operand.array
 
+        place = self._place_path(operand, scope)
+        if place is None:
+            place = ("field:" + base_name,)
+        exclude_id = (
+            None
+            if from_local_ref
+            else self._root_ref_borrow_id(operand, scope)
+        )
+        self._place_borrow_check(
+            place,
+            "borrow_rw" if borrow.mutable else "borrow_ro",
+            borrow.line,
+            exclude_borrow_id=exclude_id,
+        )
         borrow.ty = RefType(operand_type, borrow.mutable)
-        return operand_type, base_name
+        return operand_type, base_name, place
 
     def _check_self_method_call(
         self, expression: Call, scope: dict[str, Symbol]
@@ -1712,6 +2343,11 @@ class TypeChecker:
                     f"read-only method '{method_name}'; declare the method with 'rw'",
                     line=expression.line,
                 )
+        self._place_borrow_check(
+            ("self",),
+            "write" if method.is_rw else "read",
+            expression.line,
+        )
         self._check_call_arguments(
             expression.name,
             expression.args,
@@ -1832,6 +2468,56 @@ class TypeChecker:
                 f"{expected_type.value}, found {actual.value}",
                 line=line,
             )
+        root_name = self._root_variable_name(arg)
+        if (
+            root_name is not None
+            and (root_name in borrow_ro or root_name in borrow_rw)
+            and self._is_owning_type(actual)
+        ):
+            raise CompileError(
+                f"cannot move '{root_name}' while it is borrowed in this call",
+                line=line,
+            )
+
+    def _check_receiver_access(
+        self,
+        expression: MemberCall,
+        receiver: Symbol | None,
+        receiver_expression: Expr | None,
+        mode: str,
+        scope: dict[str, Symbol],
+    ) -> None:
+        if receiver_expression is not None:
+            self._check_moved_use(
+                receiver_expression, scope, expression.line
+            )
+            self._check_place_access(
+                receiver_expression, mode, scope, expression.line
+            )
+            return
+        if receiver is not None:
+            root_name = expression.object
+            if receiver.moved:
+                raise CompileError(
+                    f"use of moved value '{root_name}'",
+                    line=expression.line,
+                )
+            if receiver.moved_paths:
+                raise CompileError(
+                    f"use of partially moved value '{root_name}'",
+                    line=expression.line,
+                )
+        place = self._place_path_name(expression.object, scope)
+        if place is None:
+            return
+        exclude = (
+            receiver.borrow_id
+            if receiver is not None and receiver.is_ref
+            else None
+        )
+        self._place_borrow_check(
+            place, mode, expression.line, exclude_borrow_id=exclude
+        )
 
     def _require_mutable_receiver(
         self,
@@ -1845,6 +2531,13 @@ class TypeChecker:
             self._ensure_mutable_place(
                 receiver_expression, scope, expression.line
             )
+            self._check_receiver_access(
+                expression,
+                receiver,
+                receiver_expression,
+                "write",
+                scope,
+            )
             return
         assert receiver is not None
         if not receiver.mutable:
@@ -1853,6 +2546,9 @@ class TypeChecker:
                 f"'{expression.object}', declare it with 'rw'",
                 line=expression.line,
             )
+        self._check_receiver_access(
+            expression, receiver, receiver_expression, "write", scope
+        )
 
     def _receiver_borrow_names(
         self, expression: MemberCall, receiver_expression: Expr | None
@@ -1938,6 +2634,10 @@ class TypeChecker:
         if mutating:
             self._require_mutable_receiver(
                 expression, receiver, method, scope, receiver_expression
+            )
+        else:
+            self._check_receiver_access(
+                expression, receiver, receiver_expression, "read", scope
             )
         element_type = list_type.element
         names = self._receiver_borrow_names(expression, receiver_expression)
@@ -2035,6 +2735,10 @@ class TypeChecker:
             self._require_mutable_receiver(
                 expression, receiver, method, scope, receiver_expression
             )
+        else:
+            self._check_receiver_access(
+                expression, receiver, receiver_expression, "read", scope
+            )
         element_type = collection_type.element
         names = self._receiver_borrow_names(expression, receiver_expression)
         if normalized in ("push", "enqueue"):
@@ -2100,6 +2804,10 @@ class TypeChecker:
         if mutating:
             self._require_mutable_receiver(
                 expression, receiver, method, scope, receiver_expression
+            )
+        else:
+            self._check_receiver_access(
+                expression, receiver, receiver_expression, "read", scope
             )
         element_type = set_type.element
         names = self._receiver_borrow_names(expression, receiver_expression)
@@ -2182,6 +2890,10 @@ class TypeChecker:
         if mutating:
             self._require_mutable_receiver(
                 expression, receiver, method, scope, receiver_expression
+            )
+        else:
+            self._check_receiver_access(
+                expression, receiver, receiver_expression, "read", scope
             )
         names = self._receiver_borrow_names(expression, receiver_expression)
         args = expression.args
@@ -2481,6 +3193,7 @@ class TypeChecker:
         expression: MemberAccess,
         scope: dict[str, Symbol],
         consume: bool = True,
+        navigation: bool = False,
     ) -> LangType:
         if expression.object in self._imported_names:
             module = expression.object
@@ -2521,12 +3234,19 @@ class TypeChecker:
 
         if expression.receiver is not None:
             receiver_type = self._check_expr(
-                expression.receiver, scope, consume=False
+                expression.receiver,
+                scope,
+                consume=False,
+                navigation=navigation,
             )
             display = self._display_expression(expression.receiver)
-            return self._resolve_member_access_type(
+            result = self._resolve_member_access_type(
                 expression, receiver_type, consume, display
             )
+            self._finish_member_access(
+                expression, result, scope, consume, navigation
+            )
+            return result
 
         symbol = scope.get(expression.object)
         if symbol is None:
@@ -2541,9 +3261,39 @@ class TypeChecker:
                 f"use of moved value '{expression.object}'", line=expression.line
             )
 
-        return self._resolve_member_access_type(
+        result = self._resolve_member_access_type(
             expression, symbol.var_type, consume, expression.object
         )
+        self._finish_member_access(
+            expression, result, scope, consume, navigation
+        )
+        return result
+
+    def _finish_member_access(
+        self,
+        expression: MemberAccess,
+        result: LangType,
+        scope: dict[str, Symbol],
+        consume: bool,
+        navigation: bool = False,
+    ) -> None:
+        if navigation:
+            return
+        self._check_moved_use(expression, scope, expression.line)
+        if (
+            consume
+            and self._is_owning_type(result)
+            and expression.class_name is not None
+            and not expression.object_property
+        ):
+            if self._try_partial_move(expression, scope, expression.line):
+                return
+            place = self._display_expression(expression)
+            raise CompileError(
+                f"cannot move out of field '{place}'; use clone({place})",
+                line=expression.line,
+            )
+        self._check_place_access(expression, "read", scope, expression.line)
 
     @staticmethod
     def _display_expression(expression: Expr) -> str:
@@ -2612,12 +3362,6 @@ class TypeChecker:
                 expression.class_name = class_info.name
                 expression.field_index = index
                 expression.ty = field.var_type
-                if consume and self._is_owning_type(field.var_type):
-                    place = f"{display}.{expression.member}"
-                    raise CompileError(
-                        f"cannot move out of field '{place}'; use clone({place})",
-                        line=expression.line,
-                    )
                 return field.var_type
             if expression.member in class_info.methods:
                 raise CompileError(
@@ -2720,6 +3464,13 @@ class TypeChecker:
                 self._ensure_mutable_place(
                     expression.receiver, scope, expression.line
                 )
+            self._check_receiver_access(
+                expression,
+                None,
+                expression.receiver,
+                "write" if method.is_rw else "read",
+                scope,
+            )
             roots = self._place_root_names(expression.receiver)
             receiver_borrow = (
                 {"initial_rw": roots}
@@ -2791,6 +3542,13 @@ class TypeChecker:
                 f"'{expression.object}', declare it with 'rw'",
                 line=expression.line,
             )
+        self._check_receiver_access(
+            expression,
+            symbol,
+            None,
+            "write" if method.is_rw else "read",
+            scope,
+        )
         receiver_borrow = (
             {"initial_rw": {expression.object}}
             if method.is_rw
@@ -2813,10 +3571,14 @@ class TypeChecker:
         expression: Index,
         scope: dict[str, Symbol],
         consume: bool = True,
+        navigation: bool = False,
     ) -> LangType:
         if expression.receiver is not None:
             receiver_type = self._check_expr(
-                expression.receiver, scope, consume=False
+                expression.receiver,
+                scope,
+                consume=False,
+                navigation=navigation,
             )
             if isinstance(receiver_type, ObjectType):
                 key_type = self._check_expr(
@@ -2832,6 +3594,10 @@ class TypeChecker:
                         line=expression.index.line,
                     )
                 expression.ty = receiver_type.value_type
+                if not navigation:
+                    self._check_place_access(
+                        expression, "read", scope, expression.line
+                    )
                 return receiver_type.value_type
             is_list = isinstance(receiver_type, ListType)
             if not isinstance(receiver_type, (ArrayType, ListType)):
@@ -2858,17 +3624,26 @@ class TypeChecker:
                 )
             element_type = receiver_type.element
             expression.ty = element_type
-            if (
-                consume
-                and self._is_owning_type(element_type)
-                and self._is_place_expression(expression.receiver)
-            ):
-                kind = "list" if is_list else "array"
-                display = self._display_expression(expression.receiver)
-                raise CompileError(
-                    f"cannot move out of {kind} element '{display}[...]'; "
-                    f"use clone({display}[...])",
-                    line=expression.line,
+            if not navigation:
+                self._check_moved_use(expression, scope, expression.line)
+            if consume and self._is_owning_type(element_type):
+                if self._is_place_expression(expression.receiver):
+                    if self._try_partial_move(
+                        expression, scope, expression.line
+                    ):
+                        return element_type
+                    kind = "list" if is_list else "array"
+                    display = self._display_expression(expression.receiver)
+                    raise CompileError(
+                        f"cannot move out of {kind} element '{display}[...]'; "
+                        f"use clone({display}[...])",
+                        line=expression.line,
+                    )
+                # Owned temporary containers return an owned cloned element.
+                return element_type
+            if not navigation:
+                self._check_place_access(
+                    expression, "read", scope, expression.line
                 )
             return element_type
         symbol = scope.get(expression.array)
@@ -2896,6 +3671,10 @@ class TypeChecker:
                     line=expression.index.line,
                 )
             expression.ty = symbol.var_type.value_type
+            if not navigation:
+                self._check_place_access(
+                    expression, "read", scope, expression.line
+                )
             return symbol.var_type.value_type
         is_list = isinstance(symbol.var_type, ListType)
         if not isinstance(symbol.var_type, (ArrayType, ListType)):
@@ -2919,15 +3698,22 @@ class TypeChecker:
             )
         if isinstance(symbol.var_type, ArrayType):
             expression.array_length = symbol.var_type.length
-        expression.ty = symbol.var_type.element
-        if consume and self._is_owning_type(symbol.var_type.element):
+        element_type = symbol.var_type.element
+        expression.ty = element_type
+        if not navigation:
+            self._check_moved_use(expression, scope, expression.line)
+        if consume and self._is_owning_type(element_type):
+            if self._try_partial_move(expression, scope, expression.line):
+                return element_type
             kind = "list" if is_list else "array"
             raise CompileError(
                 f"cannot move out of {kind} element '{expression.array}[...]'; "
                 f"use clone({expression.array}[...])",
                 line=expression.line,
             )
-        return symbol.var_type.element
+        if not navigation:
+            self._check_place_access(expression, "read", scope, expression.line)
+        return element_type
 
     def _check_unary(
         self, expression: Unary, scope: dict[str, Symbol], expected: LangType | None

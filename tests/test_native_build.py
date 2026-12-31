@@ -57,7 +57,7 @@ def run_binary(
 
 
 def test_build_produces_standalone_binary_with_exit_code_and_no_extra_output(tmp_path):
-    program = tmp_path / "hello.my"
+    program = tmp_path / "hello.kav"
     program.write_text(
         'import io;\nint main() { io.print("native", 40 + 2); return 7; }\n'
     )
@@ -76,10 +76,10 @@ def test_build_produces_standalone_binary_with_exit_code_and_no_extra_output(tmp
 
 
 def test_default_output_name_is_a_out_in_the_current_directory(tmp_path):
-    program = tmp_path / "prog.my"
+    program = tmp_path / "prog.kav"
     program.write_text('import io;\nint main() { io.print("ok"); return 5; }\n')
 
-    build = run_cli("build", "prog.my", cwd=tmp_path, module=True)
+    build = run_cli("build", "prog.kav", cwd=tmp_path, module=True)
     assert build.returncode == 0
     assert build.stdout == ""
     assert build.stderr == ""
@@ -93,7 +93,7 @@ def test_default_output_name_is_a_out_in_the_current_directory(tmp_path):
 
 @pytest.mark.parametrize("flag", ["-O0", "-O1", "-O2", "-O3"])
 def test_optimization_flags_produce_working_binaries(tmp_path, flag):
-    program = tmp_path / "sum.my"
+    program = tmp_path / "sum.kav"
     program.write_text(
         dedent(
             """\
@@ -123,10 +123,10 @@ def test_optimization_flags_produce_working_binaries(tmp_path, flag):
 
 def test_native_binary_supports_libraries_classes_arrays_strings_math_and_input(tmp_path):
     (tmp_path / "libs").mkdir()
-    (tmp_path / "libs" / "util.my").write_text(
+    (tmp_path / "libs" / "util.kav").write_text(
         "int answer() { return 10; }\n"
     )
-    program = tmp_path / "app.my"
+    program = tmp_path / "app.kav"
     program.write_text(
         dedent(
             """\
@@ -163,7 +163,7 @@ def test_native_binary_supports_libraries_classes_arrays_strings_math_and_input(
 
 
 def test_native_binary_runtime_error_exits_with_status_one(tmp_path):
-    program = tmp_path / "oob.my"
+    program = tmp_path / "oob.kav"
     program.write_text(
         dedent(
             """\
@@ -187,7 +187,7 @@ def test_native_binary_runtime_error_exits_with_status_one(tmp_path):
 
 
 def test_build_compile_error_does_not_create_output(tmp_path):
-    program = tmp_path / "broken.my"
+    program = tmp_path / "broken.kav"
     program.write_text("int main() { return missing; }\n")
     executable = tmp_path / "broken"
 
@@ -200,7 +200,7 @@ def test_build_compile_error_does_not_create_output(tmp_path):
 
 
 def test_build_with_missing_library_reports_error_and_no_output(tmp_path):
-    program = tmp_path / "missing.my"
+    program = tmp_path / "missing.kav"
     program.write_text("import nope;\nint main() { return 0; }\n")
     executable = tmp_path / "missing"
 
@@ -213,7 +213,7 @@ def test_build_with_missing_library_reports_error_and_no_output(tmp_path):
 
 
 def test_build_refuses_to_overwrite_the_source_file(tmp_path):
-    program = tmp_path / "prog.my"
+    program = tmp_path / "prog.kav"
     original = "int main() { return 0; }\n"
     program.write_text(original)
 
@@ -226,7 +226,7 @@ def test_build_refuses_to_overwrite_the_source_file(tmp_path):
 
 
 def test_build_to_a_directory_reports_a_clear_error(tmp_path):
-    program = tmp_path / "prog.my"
+    program = tmp_path / "prog.kav"
     program.write_text("int main() { return 0; }\n")
     output_dir = tmp_path / "out"
     output_dir.mkdir()
@@ -251,12 +251,12 @@ def test_missing_system_linker_raises_build_error(tmp_path, monkeypatch):
     "args",
     [
         ["build"],
-        ["build", "a.my", "b.my"],
-        ["build", "a.my", "-O4"],
-        ["build", "a.my", "-o"],
+        ["build", "a.kav", "b.kav"],
+        ["build", "a.kav", "-O4"],
+        ["build", "a.kav", "-o"],
         ["run"],
-        ["run", "a.my", "b.my"],
-        ["unknown.my", "extra"],
+        ["run", "a.kav", "b.kav"],
+        ["unknown.kav", "extra"],
     ],
 )
 def test_invalid_cli_arguments_print_usage(args):

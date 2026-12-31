@@ -117,7 +117,7 @@ def compile_command(impl: dict, base: str, output: Path) -> list[str]:
             "-m",
             "mylang",
             "build",
-            str(BENCH_DIR / f"{base}.my"),
+            str(BENCH_DIR / f"{base}.kav"),
             "-o",
             str(output),
             f"-O{opt}",

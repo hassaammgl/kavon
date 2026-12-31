@@ -3,7 +3,7 @@ import string;
 const string EMPTY = "";
 
 // Repeat a string piece `count` times and return a new owned string.
-string repeat(&string piece, int count) {
+string repeat(ref string piece, int count) {
     rw string result = "";
     for (rw int i = 0; i < count; i++) {
         result = string.concat(result, piece);
@@ -12,7 +12,7 @@ string repeat(&string piece, int count) {
 }
 
 // Pad a string on the right with spaces up to `width` bytes.
-string padRight(&string text, int width) {
+string padRight(ref string text, int width) {
     rw string result = clone(text);
     rw int length = string.length(text);
     while (length < width) {
@@ -23,12 +23,12 @@ string padRight(&string text, int width) {
 }
 
 // Draw a separator line of `width` repeated characters.
-string line(&string filler, int width) {
-    return repeat(&filler, width);
+string line(ref string filler, int width) {
+    return repeat(filler, width);
 }
 
 // Join two borrowed strings with a separator.
-string join3(&string a, &string sep, &string b) {
+string join3(ref string a, ref string sep, ref string b) {
     return string.concat(string.concat(a, sep), b);
 }
 

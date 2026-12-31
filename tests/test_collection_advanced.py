@@ -334,7 +334,7 @@ def test_borrowing_class_field_and_array_element_collections():
             "line 1: cannot change 'a', declare it with 'rw'",
         ),
         (
-            "int main() { list<int>[] a = [[1]]; list<int> b = a[0]; return 0; }\n",
+            "int main() { list<int>[] a = [[1]]; int i = 0; list<int> b = a[i]; return 0; }\n",
             "line 1: cannot move out of array element 'a[...]'; use clone(a[...])",
         ),
         (
