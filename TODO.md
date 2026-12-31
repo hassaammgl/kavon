@@ -60,6 +60,13 @@
 - [ ] Ensure all previous tests pass after each sub-batch; update docs/PLAN/TODO status; do not start next sub-batch until current sub-batch is complete and verified.
 
 ### Pillar 2 — Proper generics before specialized containers
+- [x] **Approved generics/interface syntax decisions (v0.16 planning):**
+  - Generic class syntax: `class Box<T> { ... }`; multiple params `class Pair<K, V>`.
+  - Generic function/method syntax (TypeScript/return-type-first style): `T identity<T>(T value) { ... }`; generic method `U convert<U>(U extra)`.
+  - Call site type arguments: explicit `identity<int>(5)`, `Box<int>(5)` **and** inference `identity(5)`, `Box(5)` when unambiguous; explicit overrides inference.
+  - Constraints: `where` clause after parameters (before `{`): `T combine<T>(T a, T b) where T: Copy, Ordered { ... }`, `class Cache<K, V> where K: Equatable, V: Clone { ... }`.
+  - Custom traits/interfaces: keyword `interface` with body-less method signatures (`interface Printable { int show(); }`); classes use existing `implements` clause (`class Box<T> implements Printable where T: Clone`).
+  - Built-in capability constraints initially: `Copy`, `Clone`, `Drop`; proposed standard capabilities `Equatable`, `Ordered`, `Numeric`, `Printable` plus user-defined interfaces. Interface methods are checked structurally against implementing class methods. Monomorphization: one specialized LLVM function/class per concrete type combination, duplicate instantiations deduplicated, recursive/cyclic instantiations rejected, no runtime type erasure.
 - [ ] **Language-level generics/constraints (§3):** generic functions and classes/structs, constraint syntax, generic methods if approved, ownership/Copy/move/borrow/clone/drop instantiated per concrete type.
 - [ ] **Type inference + monomorphization:** infer type arguments where approved, explicit type args, deduplicate instantiations, recursion/instantiation-cycle diagnostics, mangled specialized LLVM names/functions with no type-erasure/dispatch overhead.
 - [ ] **Migrate stdlib/collections to generics:** stop adding compiler-backed special cases; make `list`/`map`/`set`/`stack`/`queue`/`object` and collection algorithms expressible generically; keep only true intrinsics (§3.5, §5.2.1).
