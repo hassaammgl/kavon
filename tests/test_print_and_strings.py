@@ -45,7 +45,7 @@ def test_print_float_uses_c_style_g_formatting(capfd):
 def test_string_variables_parameters_returns_and_fields(capfd):
     source = dedent(
         """\
-        string wrap(&string value) {
+        string wrap(ref string value) {
             return clone(value);
         }
         class Tag {
@@ -54,7 +54,7 @@ def test_string_variables_parameters_returns_and_fields(capfd):
         }
         int main() {
             string a = "hi";
-            ro string b = wrap(&a);
+            ro string b = wrap(a);
             rw string c = "bye";
             c = clone(b);
             Tag t = Tag("tagged");

@@ -286,7 +286,7 @@ def test_partial_move_from_borrowed_sibling_field_is_allowed_and_conflicts_rejec
         int main() {
             rw Pair pair = Pair(1, "old");
             if (true) {
-                &rw int x_ref = &rw pair.x;
+                rw ref int x_ref = pair.x;
                 string moved = pair.label;
                 pair.label = "new";
                 x_ref = 5;
@@ -308,7 +308,7 @@ def test_partial_move_from_borrowed_sibling_field_is_allowed_and_conflicts_rejec
         }
         int main() {
             rw Pair pair = Pair(1, "old");
-            &rw string label_ref = &rw pair.label;
+            rw ref string label_ref = pair.label;
             string moved = pair.label;
             return 0;
         }

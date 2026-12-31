@@ -281,14 +281,14 @@ def test_borrowing_class_field_and_array_element_collections():
         class Bag {
             rw list<int> items;
         }
-        int sum(&list<int> values) {
+        int sum(ref list<int> values) {
             rw int total = 0;
             for (rw int i = 0; i < values.length; i++) {
                 total += values[i];
             }
             return total;
         }
-        int add_many(&rw list<int> values, int count) {
+        int add_many(rw ref list<int> values, int count) {
             for (rw int i = 0; i < count; i++) {
                 values.push(i + 1);
             }
@@ -296,11 +296,11 @@ def test_borrowing_class_field_and_array_element_collections():
         }
         int main() {
             rw Bag bag = Bag([1, 2, 3]);
-            int before = sum(&bag.items);
-            add_many(&rw bag.items, 2);
+            int before = sum(bag.items);
+            add_many(bag.items, 2);
             rw list<int>[] rows = [[10, 20], [30]];
-            int row_value = sum(&rows[0]);
-            add_many(&rw rows[1], 2);
+            int row_value = sum(rows[0]);
+            add_many(rows[1], 2);
             if (before != 6 || bag.items.length != 5 || bag.items[4] != 2) {
                 return 0;
             }

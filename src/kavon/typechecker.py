@@ -2109,18 +2109,12 @@ class TypeChecker:
 
         for index, (arg, param_type) in enumerate(zip(args, param_types), start=1):
             if isinstance(param_type, RefType):
-                if param_type.auto and not isinstance(arg, Borrow):
+                if not isinstance(arg, Borrow):
                     synthetic = Borrow(
                         arg, param_type.mutable, getattr(arg, "line", line)
                     )
                     args[index - 1] = synthetic
                     arg = synthetic
-                if not isinstance(arg, Borrow):
-                    raise CompileError(
-                        f"argument {index} of '{full_name}' expects "
-                        f"{param_type.value}; pass a borrow such as '&x' or '&rw x'",
-                        line=line,
-                    )
                 target_type, base_name, _place = self._check_borrow_operand(
                     arg, param_type, scope
                 )

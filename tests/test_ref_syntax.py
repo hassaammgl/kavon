@@ -164,7 +164,7 @@ def test_ref_syntax_errors_and_mutability_rules():
         ),
         (
             "int main() { int x = 1; ref int r = &x; return 0; }\n",
-            "line 1: use a plain place after '=' for ref declarations (for example: ref int r = x;)",
+            "line 1: expected a name, found '&'",
         ),
         (
             "int main() { rw int x = 1; rw ref int r = x; int y = x; return r; }\n",

@@ -130,14 +130,14 @@ def test_list_typed_elements_and_string_ownership():
 def test_list_methods_mutate_through_reference_parameters():
     source = dedent(
         """\
-        int sum(&list<int> values) {
+        int sum(ref list<int> values) {
             rw int total = 0;
             for (rw int i = 0; i < values.length; i++) {
                 total += values[i];
             }
             return total;
         }
-        int fill(&rw list<int> values, int n) {
+        int fill(rw ref list<int> values, int n) {
             for (rw int i = 0; i < n; i++) {
                 values.push(i);
             }
@@ -145,10 +145,10 @@ def test_list_methods_mutate_through_reference_parameters():
         }
         int main() {
             rw list<int> values = list<int>();
-            fill(&rw values, 5);
-            int before = sum(&values);
+            fill(values, 5);
+            int before = sum(values);
             values.pop();
-            return before * 10 + sum(&values);
+            return before * 10 + sum(values);
         }
         """
     )
@@ -308,13 +308,13 @@ def test_list_bounds_and_empty_pop_runtime_errors():
             "line 1: cannot move 'a' into itself; use clone(a)",
         ),
         (
-            "int f(&rw list<int> x) { x.push(1); return 0; }\n"
-            "int main() { list<int> a = [1]; return f(&rw a); }\n",
+            "int f(rw ref list<int> x) { x.push(1); return 0; }\n"
+            "int main() { list<int> a = [1]; return f(a); }\n",
             "line 2: cannot mutably borrow 'a', declare it with 'rw'",
         ),
         (
-            "int f(&list<int> x) { x.push(1); return 0; }\n"
-            "int main() { list<int> a = [1]; return f(&a); }\n",
+            "int f(ref list<int> x) { x.push(1); return 0; }\n"
+            "int main() { list<int> a = [1]; return f(a); }\n",
             "line 1: cannot call mutating method 'push' on read-only 'x', declare it with 'rw'",
         ),
         (

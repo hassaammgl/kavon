@@ -186,18 +186,18 @@ def test_borrowed_string_arguments_do_not_move(capfd):
         import io;
         import string;
 
-        int size(&string value) {
+        int size(ref string value) {
             return string.length(value);
         }
 
-        string wrap(&string value) {
+        string wrap(ref string value) {
             return clone(value);
         }
 
         int main() {
             string s = "hello";
-            string t = wrap(&s);
-            io.print(s, t, size(&s), string.length(s), s == "hello");
+            string t = wrap(s);
+            io.print(s, t, size(s), string.length(s), s == "hello");
             return 0;
         }
         """
@@ -230,14 +230,14 @@ def test_readonly_and_mutable_scalar_borrows(capfd):
         """\
         import io;
 
-        int add(&int a, &int b) { return a + b; }
-        int inc(&rw int value) { value = value + 1; return value; }
-        int twice(&rw int value) { return inc(&rw value) + inc(&rw value); }
+        int add(ref int a, ref int b) { return a + b; }
+        int inc(rw ref int value) { value = value + 1; return value; }
+        int twice(rw ref int value) { return inc(value) + inc(value); }
 
         int main() {
             rw int v = 1;
-            int result = twice(&rw v);
-            io.print(result, v, add(&v, &v));
+            int result = twice(v);
+            io.print(result, v, add(v, v));
             return v;
         }
         """
@@ -252,7 +252,7 @@ def test_array_borrows_with_runtime_length_and_mutation(capfd):
         """\
         import io;
 
-        int sum(&int[] values) {
+        int sum(ref int[] values) {
             rw int total = 0;
             for (rw int i = 0; i < values.length; i++) {
                 total += values[i];
@@ -260,17 +260,17 @@ def test_array_borrows_with_runtime_length_and_mutation(capfd):
             return total;
         }
 
-        int bump(&rw int[] values, int index) {
+        int bump(rw ref int[] values, int index) {
             values[index] = values[index] + 1;
             return values[index];
         }
 
         int main() {
             rw int[] values = [1, 2, 3];
-            int before = sum(&values);
-            int changed = bump(&rw values, 1);
-            io.print(before, changed, sum(&values), values[1]);
-            return sum(&values);
+            int before = sum(values);
+            int changed = bump(values, 1);
+            io.print(before, changed, sum(values), values[1]);
+            return sum(values);
         }
         """
     )
@@ -291,16 +291,16 @@ def test_class_borrows_fields_methods_and_mutation(capfd):
             rw int bump(int d) { x += d; return x; }
         }
 
-        int total(&Point p) { return p.sum(); }
-        int bump_it(&rw Point p) {
+        int total(ref Point p) { return p.sum(); }
+        int bump_it(rw ref Point p) {
             p.x = p.x + 10;
             return p.bump(1);
         }
 
         int main() {
             rw Point q = Point(3, 4);
-            int a = total(&q);
-            int b = bump_it(&rw q);
+            int a = total(q);
+            int b = bump_it(q);
             io.print(a, b, q.sum(), q.x);
             return q.x;
         }
@@ -317,15 +317,15 @@ def test_borrows_of_fields_and_array_elements(capfd):
         import io;
 
         class P { rw int x; }
-        int inc(&rw int value) { value = value + 1; return value; }
-        int read(&int value) { return value * 2; }
+        int inc(rw ref int value) { value = value + 1; return value; }
+        int read(ref int value) { return value * 2; }
 
         int main() {
             rw P p = P(5);
             rw int[] a = [10, 20];
-            inc(&rw p.x);
-            inc(&rw a[1]);
-            io.print(read(&p.x), read(&a[1]));
+            inc(p.x);
+            inc(a[1]);
+            io.print(read(p.x), read(a[1]));
             return p.x;
         }
         """
@@ -341,7 +341,7 @@ def test_mutable_string_reference_can_replace_caller_value(capfd):
         import io;
         import string;
 
-        int replace(&rw string dst, &string src) {
+        int replace(rw ref string dst, ref string src) {
             dst = clone(src);
             return string.length(dst);
         }
@@ -349,7 +349,7 @@ def test_mutable_string_reference_can_replace_caller_value(capfd):
         int main() {
             rw string a = "old";
             string b = "new";
-            int n = replace(&rw a, &b);
+            int n = replace(a, b);
             io.print(n, a, b);
             return n;
         }
@@ -487,7 +487,7 @@ def test_owned_strings_are_freed_each_iteration(tmp_path):
             "line 1: cannot move out of array element 'a[...]'; use clone(a[...])",
         ),
         (
-            'string get(&string s) { return s; }\nint main() { string a = "x"; return 0; }\n',
+            'string get(ref string s) { return s; }\nint main() { string a = "x"; return 0; }\n',
             "line 1: cannot move out of borrowed reference 's'; use clone(s)",
         ),
         (
@@ -499,55 +499,39 @@ def test_owned_strings_are_freed_each_iteration(tmp_path):
             "line 3: use of moved value 'a'",
         ),
         (
-            'int f(string s) { return 1; }\nint main() { string a = "x"; return f(&a); }\n',
-            "line 2: borrow expressions are only allowed as arguments to reference parameters",
-        ),
-        (
-            'int f(&string s) { return 1; }\nint main() { string a = "x"; return f(a); }\n',
-            "line 2: argument 1 of 'f' expects &string; pass a borrow such as '&x' or '&rw x'",
-        ),
-        (
-            "int f(&rw int x) { return x; }\nint main() { rw int v = 1; return f(&v); }\n",
-            "line 2: argument 1 of 'f' expects &rw int, found &int",
-        ),
-        (
-            "int f(&int x) { return x; }\nint main() { rw int v = 1; return f(&rw v); }\n",
-            "line 2: argument 1 of 'f' expects &int, found &rw int",
-        ),
-        (
-            "int f(&rw int x) { return x; }\nint main() { int v = 1; return f(&rw v); }\n",
+            "int f(rw ref int x) { return x; }\nint main() { int v = 1; return f(v); }\n",
             "line 2: cannot mutably borrow 'v', declare it with 'rw'",
         ),
         (
-            "int f(&int x) { x = 2; return x; }\nint main() { int v = 1; return f(&v); }\n",
+            "int f(ref int x) { x = 2; return x; }\nint main() { int v = 1; return f(v); }\n",
             "line 1: cannot change 'x', it is a read-only reference",
         ),
         (
-            "int f(&rw int a, &int b) { return a + b; }\nint main() { rw int v = 1; return f(&rw v, &v); }\n",
+            "int f(rw ref int a, ref int b) { return a + b; }\nint main() { rw int v = 1; return f(v, v); }\n",
             "line 2: cannot borrow 'v' as read-only while it is mutably borrowed in this call",
         ),
         (
-            "int f(&rw int a, &rw int b) { return a + b; }\nint main() { rw int v = 1; return f(&rw v, &rw v); }\n",
+            "int f(rw ref int a, rw ref int b) { return a + b; }\nint main() { rw int v = 1; return f(v, v); }\n",
             "line 2: cannot mutably borrow 'v' because it is already borrowed or moved in this call",
         ),
         (
-            'int show(&string s) { return 1; }\nint both(&string a, string b) { return 2; }\nint main() { string s = "x"; return both(&s, s); }\n',
+            'int show(ref string s) { return 1; }\nint both(ref string a, string b) { return 2; }\nint main() { string s = "x"; return both(s, s); }\n',
             "line 3: cannot move 's' while it is borrowed in this call",
         ),
         (
-            "int f(&int x) { return x; }\nint main() { const int N = 1; return f(&N); }\n",
+            "int f(ref int x) { return x; }\nint main() { const int N = 1; return f(N); }\n",
             "line 2: cannot borrow compile-time constant 'N'",
         ),
         (
-            "int f(&int x) { return x; }\nint main() { return f(&5); }\n",
+            "int f(ref int x) { return x; }\nint main() { return f(5); }\n",
             "line 2: cannot borrow this value; borrow a variable, field, or array element",
         ),
         (
-            "int inc(&rw int v) { v = v + 1; return v; }\nclass C {\n    rw int x;\n    int bad() { return inc(&rw x); }\n}\nint main() { return 0; }\n",
+            "int inc(rw ref int v) { v = v + 1; return v; }\nclass C {\n    rw int x;\n    int bad() { return inc(x); }\n}\nint main() { return 0; }\n",
             "line 4: cannot mutably borrow field 'x' in a read-only method",
         ),
         (
-            "int inc(&rw int v) { v = v + 1; return v; }\nclass C {\n    int x;\n    rw int bad() { return inc(&rw x); }\n}\nint main() { return 0; }\n",
+            "int inc(rw ref int v) { v = v + 1; return v; }\nclass C {\n    int x;\n    rw int bad() { return inc(x); }\n}\nint main() { return 0; }\n",
             "line 4: field 'x' is read-only; declare it with 'rw'",
         ),
         (
@@ -571,7 +555,7 @@ def test_owned_strings_are_freed_each_iteration(tmp_path):
             "line 2: use of moved value 'a'",
         ),
         (
-            'int f(&int[] a) { a[0] = 1; return a[0]; }\nint main() { int[] x = [1, 2]; return f(&x); }\n',
+            'int f(ref int[] a) { a[0] = 1; return a[0]; }\nint main() { int[] x = [1, 2]; return f(x); }\n',
             "line 1: cannot change 'a', declare it with 'rw'",
         ),
     ],

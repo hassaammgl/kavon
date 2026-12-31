@@ -1,6 +1,6 @@
 # Kavon
 
-Version 0.14 of a low-level programming language with Rust-like safety,
+Version 0.15 of a low-level programming language with Rust-like safety,
 C++/JavaScript-style syntax, and native code generation through LLVM
 (`llvmlite`).
 
@@ -55,7 +55,7 @@ uv run kavon run basics.kav
 # 40
 ```
 
-## Current language (v0.14)
+## Current language (v0.15)
 
 ### Types
 
@@ -163,8 +163,6 @@ int main() {
   them.
 - User functions taking `string` **by value** consume the argument; use
   `ref string` (and `clone(...)` if returning an owned copy) to borrow instead.
-- Legacy `&T` / `&rw T` parameters and explicit `&x` / `&rw x` call/local
-  borrows remain accepted for backward compatibility.
 #### Partial moves (v0.13)
 
 ```text
@@ -200,7 +198,7 @@ int main() {
   class-field moves inside methods remain clone-only (`use clone(...)`), as do
   moving out of borrowed references/local refs. Copy types are not affected.
 
-#### Local references (v0.14 `ref` syntax)
+#### Local references (v0.15 `ref` syntax)
 
 ```text
 int main() {
@@ -241,8 +239,8 @@ int main() {
   a mutable local reference (`ref int r2 = r` where `r: rw ref int`) is rejected
   conservatively for now. Returning references, lifetime annotations, and
   references stored in fields/collections are planned for later sub-batches.
-- Legacy `&T` / `&rw T` parameters and `&T r = &x;` / `&rw T r = &rw x;` local
-  syntax remain accepted for backward compatibility.
+- Old `&T` / `&rw T` / `&x` / `&rw x` syntax has been removed; use `ref` /
+  `rw ref` everywhere.
 
 ### Libraries
 
@@ -692,7 +690,7 @@ src/kavon/
   (src/mylang/ is a legacy compatibility shim for the old package/CLI name)
 basics.kav              demo of the basics + libraries
 tour.kav                end-to-end tour of current features
-showcase.kav            v0.14-style program using ownership, borrows, classes, collections, chains
+showcase.kav            v0.15-style program using ownership, borrows, classes, collections, chains
 demo/                  working multi-file Library Management CLI using all current features
 example.kav             v0.1-style example
 TODO.md                detailed remaining-work checklist with sub-todos

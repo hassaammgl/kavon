@@ -1,6 +1,6 @@
 # TODO — Remaining Work
 
-> Status: **Kavon v0.14.0** — 634 tests passing. Plan and approved decisions live in
+> Status: **Kavon v0.15.0** — 628 tests passing. Plan and approved decisions live in
 > [`PLAN.md`](PLAN.md); benchmark details live in [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md).
 >
 > Legend: `[ ]` pending, `[~]` partially done, `[x]` done, **Decision** = ask the user and get
@@ -48,9 +48,9 @@
 - [ ] **Design decision (approved direction: Variant 1 `ref` / `rw ref` syntax):** replace user-facing `&T`/`&rw T`/`&x`/`&rw x` syntax with keyword style:
   - Parameters: `int add(ref int a, ref int b)`, `int inc(rw ref int value)`.
   - Locals: `ref int r = x;` (read-only borrow) and `rw ref int w = x;` (mutable borrow; target `rw` required); declaration itself induces borrow, no `&` in initializer.
-  - Calls auto-borrow lvalue arguments according to parameter type: `add(x, r)`, `inc(w)`; old `&`/`&rw` explicit borrow syntax kept as legacy/backward-compatible (old `&T` params still accept explicit `&x`, new `ref` params accept plain lvalues; disable accidental mixing with clear diagnostics).
+  - Calls auto-borrow lvalue arguments according to parameter type: `add(x, r)`, `inc(w)`; **old `&`/`&rw` explicit borrow syntax has been removed completely** (no backward compatibility): `&T` params, `&x`/`&rw x` call markers, and `&T r = &x;` locals are rejected; only `ref`/`rw ref` syntax is accepted.
   - Returned references: `ref T` / `rw ref T` return types initially; lifetime elision for single input ref; explicit lightweight lifetime syntax/decision still open for multiple input refs (`ref<a> T` vs `ref<'a> T`), lifetimes on classes/methods, refs in fields/collections staged later.
-- [x] **Reference syntax migration (completed v0.14):** lexer keyword `ref`; parser supports `ref T`/`rw ref T` parameters, `ref T r = place;`/`rw ref T r = place;` locals, and plain-lvalue initializers; typechecker auto-borrows lvalue call arguments for new `ref` parameters, validates mutability/borrow conflicts, and preserves legacy `&T`/`&rw T` syntax/tests; codegen pointer/fat-array-ref lowering unchanged; demo/libs/showcase/README/PLAN/TODO migrated and `tests/test_ref_syntax.py` added (6 tests, full suite 634 passing).
+- [x] **Reference syntax migration (completed v0.15, old syntax removed):** lexer keyword `ref`; parser supports only `ref T`/`rw ref T` parameters, `ref T r = place;`/`rw ref T r = place;` locals, and plain-lvalue initializers; typechecker auto-borrows lvalue call arguments for `ref` parameters, validates mutability/borrow conflicts; old `&T`/`&rw T`/`&x`/`&rw x` syntax removed and tests migrated; codegen pointer/fat-array-ref lowering unchanged; demo/libs/showcase/README/PLAN/TODO migrated; `tests/test_ref_syntax.py` plus migrated local-ref tests; full suite 628 passing (obsolete legacy tests removed).
 - [ ] **Pillar 1C compile-time/lifetime rules (as above):** lifetime checking across call sites/returns/branches/loops, reject returning local/temporary/field of local, tie output lifetime to correct input parameter, borrow-conflict updates; clear diagnostics.
 - [ ] Type checker: lifetime checking across call sites/returns/branches/loops, reject returning local/temporary/field of local, tie output lifetime to correct input parameter, borrow-conflict updates; clear diagnostics.
 - [ ] Codegen/tests: no runtime lifetime cost; valid/invalid lifetime matrices, references in methods/chains, loops/conditionals, cross-module/library tests, docs/spec updates.

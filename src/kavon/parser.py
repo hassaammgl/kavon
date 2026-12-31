@@ -233,18 +233,9 @@ class Parser:
         self._error(f"expected a type, found '{token.text}'")
 
     def _parse_param(self) -> Param:
-        if self._is_operator("&"):
+        if self._is_keyword("ref"):
             self.index += 1
-            mutable = False
-            if self._is_keyword("rw"):
-                self.index += 1
-                mutable = True
-            elif self._is_keyword("ro"):
-                self.index += 1
-            param_type: LangType = RefType(self._parse_reference_target(), mutable)
-        elif self._is_keyword("ref"):
-            self.index += 1
-            param_type = RefType(
+            param_type: LangType = RefType(
                 self._parse_reference_target(), False, True
             )
         elif (
@@ -470,7 +461,7 @@ class Parser:
     def _parse_for_init(self) -> Stmt:
         if self._is_keyword("const"):
             return self._parse_const(expect_semicolon=False)
-        if self._is_operator("&") or self._is_ref_let_start():
+        if self._is_ref_let_start():
             return self._parse_ref_let(expect_semicolon=False)
         if self._is_keyword("rw") or self._is_keyword("ro") or self._is_type_start():
             return self._parse_let(expect_semicolon=False)
@@ -478,23 +469,6 @@ class Parser:
 
     def _parse_ref_let(self, expect_semicolon: bool = True) -> Let:
         line = self.current.line
-        # Legacy explicit borrow syntax: &T r = &x; / &rw T r = &rw x;
-        if self._is_operator("&"):
-            self._expect("&")
-            mutable = False
-            if self._is_keyword("rw"):
-                self.index += 1
-                mutable = True
-            elif self._is_keyword("ro"):
-                self.index += 1
-            target = self._parse_reference_target()
-            name = self._name()
-            self._expect("=")
-            value = self._parse_expression()
-            if expect_semicolon:
-                self._expect(";")
-            return Let(name, RefType(target, mutable), False, value, line)
-        # Keyword reference syntax: ref T r = x; / rw ref T r = x;
         mutable = False
         if self._is_keyword("rw") or self._is_keyword("ro"):
             mutable = self.current.text == "rw"
@@ -504,12 +478,6 @@ class Parser:
         name = self._name()
         self._expect("=")
         value = self._parse_expression()
-        if isinstance(value, Borrow):
-            raise CompileError(
-                "use a plain place after '=' for ref declarations "
-                "(for example: ref int r = x;)",
-                line=line,
-            )
         borrow = Borrow(value, mutable, line)
         if expect_semicolon:
             self._expect(";")
@@ -553,7 +521,7 @@ class Parser:
         if self._is_keyword("const"):
             return self._parse_const()
 
-        if self._is_operator("&") or self._is_ref_let_start():
+        if self._is_ref_let_start():
             return self._parse_ref_let()
 
         if self._is_keyword("rw") or self._is_keyword("ro") or self._is_type_start():
@@ -710,15 +678,6 @@ class Parser:
             node = Call(keyword, args, line)
             node.collection_type = collection_type
             return node
-
-        if self._accept("&"):
-            mutable = False
-            if self._is_keyword("rw"):
-                self.index += 1
-                mutable = True
-            elif self._is_keyword("ro"):
-                self.index += 1
-            return Borrow(self._parse_primary(), mutable, line)
 
         if self._accept("-"):
             return Unary("-", self._parse_primary(), line)
