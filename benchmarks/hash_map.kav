@@ -1,0 +1,25 @@
+import io;
+
+int main() {
+    int n = io.input_int();
+    rw map<int, int> m = map<int, int>();
+    rw int_64 total = 0;
+    for (rw int i = 0; i < n; i++) {
+        int key = (i * 37) % 50021;
+        m.set(key, i);
+    }
+    for (rw int i = 0; i < n; i++) {
+        int key = (i * 37) % 50021;
+        if (m.has(key)) {
+            total += int_64(m.get(key));
+        }
+    }
+    for (rw int i = 0; i < 50021; i++) {
+        int key = (i * 37) % 50021;
+        if (key < 25000) {
+            m.remove(key);
+        }
+    }
+    io.print(total, m.length);
+    return 0;
+}

@@ -1,6 +1,6 @@
 # TODO — Remaining Work
 
-> Status: **Kavon v0.21.0** — 730 tests passing. Plan and approved decisions live in
+> Status: **Kavon v0.21.0** — 740 tests passing (including 10 benchmark validation tests). Plan and approved decisions live in
 > [`PLAN.md`](PLAN.md); benchmark details live in [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md).
 >
 > Legend: `[ ]` pending, `[~]` partially done, `[x]` done, **Decision** = ask the user and get
@@ -127,7 +127,7 @@
 
 #### Pillar 3D — Balanced trees and hash-table robustness (pending)
 - [ ] **Balanced tree/tree-backed containers:** AVL/red-black (or documented alternative) with insert/remove/lookup/ordered iteration/ownership/drop/clone; tree-backed ordered map/set options.
-- [ ] **Hash-table robustness/tuning:** collision/load-factor stress tests, growth/remove/rehash/clone/drop under native memory checks, deterministic/ordered option documented clearly vs built-in unordered map/set, performance/memory comparisons and benchmarks.
+- [~] **Hash-table robustness/tuning (v0.21):** collision/load-factor stress tests, growth/remove/rehash/clone/drop under native memory checks, deterministic/ordered option documented; `hash_map` benchmark + `tests/test_benchmarks.py` correctness validation added comparing Kavon/C++/Rust (remaining: deeper collision/load-factor tuning and randomized model tests).
 - [ ] **Tests/docs:** randomized tree/hash operation sequences against reference models, ownership/lifecycle/borrow/move tests, native memory-safety verification, benchmarks/docs updated.
 
 ### Pillar 4 — Error handling (`optional<T>` / `expected<T, E>`)
@@ -145,8 +145,8 @@
 - [ ] **JS-style multi-file modules:** `export`, `import { ... } from`, `as`, exported classes, nested paths, project-relative imports (§5.1). (Detailed syntax already approved in TODO.)
 
 ### Pillar 6 — Performance validation and compiler quality (cross-cutting)
-- [ ] **Broader benchmarks/validation:** large collections, string processing, matrix/numeric kernels, memory-allocation/RSS benchmarks, sorting/hashing real-world workloads; fair C++/Rust implementations and statistical rigor (§8.2).
-- [ ] **Verify suspicious results:** array-sum advantage, sum-loop closed form, collatz/fib gaps; add `-O2`/`-O3` comparison, compiler build time/RSS tracking (§8.1, §8.3).
+- [~] **Broader benchmarks/validation (v0.21):** expanded suite to 9 same-algorithm/semantic benchmarks with C++ clang++/g++ and Rust comparisons: added generic `priority_queue`, `list_sort`, owned-string `string_churn`, and `hash_map`; 2 warm-ups/median-of-7 CPU-pinned interleaved runs, RSS/build/size tables, per-run expected-output checks, and `tests/test_benchmarks.py` (10 validation tests). Remaining: matrix/numeric/parser-like/IO/real-world workloads, allocator/RSS stress, and deeper suspicious-result verification.
+- [~] **Verify suspicious results:** `-O2`/`-O3` comparisons, compiler build time/RSS tracking, and same-algorithm/semantic notes now included in `benchmarks/RESULTS.md`; array-sum advantage and new container/string/hash results still need deeper IR/assembly verification and profiling.
 - [ ] **Compiler architecture and testing debt:** split `typechecker.py`/`codegen.py` into focused modules, checked-IR boundary if useful, fuzz/property tests, ASAN/valgrind/glibc checks, graceful diagnostics, coverage/CI (§7).
 - [ ] **World-class diagnostics (§7.0):** every error explains what/why/how-to-fix with spans, notes, fixes/quick-fixes, error codes/`kavon explain`, rich ownership/borrow/type traces, multi-error recovery, JSON/LSP support; keep runtime diagnostics source-located; future self-hosted compiler must match quality.
 - [ ] **Documentation sync:** keep README/PLAN/TODO/benchmarks consistent; mark honest status (experimental, not production-ready) and update as pillars complete (§11).

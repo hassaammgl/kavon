@@ -65,6 +65,30 @@ BENCHMARKS = [
         "expected": "50000805000000",
         "note": "16-element bounds-checked array: mutate one element and sum all 16 per round, 10M rounds.",
     },
+    {
+        "name": "priority_queue",
+        "input": "500000",
+        "expected": "536834605012457",
+        "note": "Generic collections.PriorityQueue<int_64> binary min-heap: push/pop 500k deterministic LCG values vs C++ std::priority_queue and Rust BinaryHeap.",
+    },
+    {
+        "name": "list_sort",
+        "input": "12000",
+        "expected": "4802087065451",
+        "note": "collections.sort stable insertion sort on list<int> (12k LCG values, checksum) vs same insertion-sort algorithm on C++ std::vector and Rust Vec.",
+    },
+    {
+        "name": "string_churn",
+        "input": "1000000",
+        "expected": "60000000",
+        "note": "Owned string heap churn: 1M rounds of concat/clone/substring/overwrite/drop (64-byte base) vs C++ std::string and Rust String.",
+    },
+    {
+        "name": "hash_map",
+        "input": "1000000",
+        "expected": "974999416210 25021",
+        "note": "Built-in map<int,int> insert/get/has/remove workload (1M ops + partial removal) vs C++ std::unordered_map and Rust HashMap (semantic hash-table comparison).",
+    },
 ]
 
 IMPLEMENTATIONS = [
@@ -292,7 +316,7 @@ def markdown_tables(results: dict) -> str:
         ]
         lines.append(f"| `{bench}` | " + " | ".join(cells) + " |")
     lines.append("")
-    lines.append("## Build cost and binary size (median across the 5 benchmark programs)")
+    lines.append(f"## Build cost and binary size (median across the {len(benches)} benchmark programs)")
     lines.append("")
     lines.append(
         "| Implementation | Build time (ms) | Compiler peak RSS (MiB) | Binary size (KiB) |"

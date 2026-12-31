@@ -1,14 +1,14 @@
 # Benchmark results: mylang vs C++ and Rust
 
-Generated: 2026-12-29 07:55:27 UTC
+Generated: 2026-12-31 20:18:30 UTC
 
 ## Environment
 
 - **cpu:** Intel(R) Core(TM) i5-10210U CPU @ 1.60GHz
-- **os:** Linux-7.3.9-arch1-1-x86_64-with-glibc2.44
-- **kernel:** 7.3.9-arch1-1
+- **os:** Linux-7.3.11-arch1-2-x86_64-with-glibc2.44
+- **kernel:** 7.3.11-arch1-2
 - **python:** 3.14.10
-- **mylang:** 0.7.0
+- **mylang:** 0.21.0
 - **clang:** clang version 23.1.7
 - **gcc:** g++ (GCC) 16.2.1 20260810
 - **rustc:** rustc 1.97.0 (2d8144b78 2026-07-07)
@@ -28,32 +28,40 @@ Generated: 2026-12-29 07:55:27 UTC
 
 | Benchmark | mylang -O2 | mylang -O3 | C++ clang++ -O2 | C++ clang++ -O3 | C++ g++ -O2 | Rust rustc opt-level=3 |
 |---|---|---|---|---|---|---|
-| `sum_loop` | 74.40 ms (64.45x) | 73.87 ms (63.99x) | 1.15 ms (1.00x) | 1.20 ms (1.04x) | 221.59 ms (191.95x) | 73.58 ms (63.74x) |
-| `fib` | 330.52 ms (0.88x) | 332.16 ms (0.89x) | 373.92 ms (1.00x) | 374.52 ms (1.00x) | 213.63 ms (0.57x) | 310.26 ms (0.83x) |
-| `prime_count` | 172.16 ms (0.99x) | 174.58 ms (1.01x) | 173.29 ms (1.00x) | 175.89 ms (1.02x) | 175.07 ms (1.01x) | 221.40 ms (1.28x) |
-| `collatz` | 238.03 ms (1.23x) | 237.67 ms (1.23x) | 193.22 ms (1.00x) | 190.30 ms (0.98x) | 270.34 ms (1.40x) | 199.70 ms (1.03x) |
-| `array_sum` | 49.71 ms (0.39x) | 49.43 ms (0.39x) | 126.42 ms (1.00x) | 125.41 ms (0.99x) | 123.18 ms (0.97x) | 124.26 ms (0.98x) |
+| `sum_loop` | 78.16 ms (62.16x) | 78.03 ms (62.06x) | 1.26 ms (1.00x) | 1.11 ms (0.88x) | 225.41 ms (179.27x) | 75.56 ms (60.09x) |
+| `fib` | 313.54 ms (0.86x) | 317.02 ms (0.87x) | 364.82 ms (1.00x) | 373.41 ms (1.02x) | 205.83 ms (0.56x) | 311.71 ms (0.85x) |
+| `prime_count` | 172.24 ms (1.00x) | 171.77 ms (0.99x) | 172.93 ms (1.00x) | 173.81 ms (1.01x) | 172.88 ms (1.00x) | 218.12 ms (1.26x) |
+| `collatz` | 168.70 ms (1.25x) | 168.67 ms (1.25x) | 135.08 ms (1.00x) | 133.96 ms (0.99x) | 185.98 ms (1.38x) | 129.99 ms (0.96x) |
+| `array_sum` | 32.39 ms (0.37x) | 32.32 ms (0.37x) | 87.97 ms (1.00x) | 87.73 ms (1.00x) | 87.87 ms (1.00x) | 86.96 ms (0.99x) |
+| `priority_queue` | 122.88 ms (1.71x) | 127.40 ms (1.77x) | 71.95 ms (1.00x) | 68.66 ms (0.95x) | 89.08 ms (1.24x) | 72.28 ms (1.00x) |
+| `list_sort` | 60.42 ms (2.31x) | 59.92 ms (2.29x) | 26.19 ms (1.00x) | 25.65 ms (0.98x) | 19.45 ms (0.74x) | 25.82 ms (0.99x) |
+| `string_churn` | 65.45 ms (0.87x) | 64.55 ms (0.86x) | 75.38 ms (1.00x) | 77.47 ms (1.03x) | 78.98 ms (1.05x) | 154.66 ms (2.05x) |
+| `hash_map` | 16.79 ms (0.80x) | 16.37 ms (0.78x) | 21.06 ms (1.00x) | 20.74 ms (0.98x) | 30.62 ms (1.45x) | 55.69 ms (2.64x) |
 
 ## Peak resident memory (median MiB)
 
 | Benchmark | mylang -O2 | mylang -O3 | C++ clang++ -O2 | C++ clang++ -O3 | C++ g++ -O2 | Rust rustc opt-level=3 |
 |---|---|---|---|---|---|---|
-| `sum_loop` | 2.27 | 2.26 | 4.02 | 4.01 | 4.02 | 2.23 |
-| `fib` | 2.28 | 2.28 | 4.04 | 4.02 | 4.03 | 2.16 |
-| `prime_count` | 2.28 | 2.29 | 4.01 | 4.02 | 4.00 | 2.22 |
-| `collatz` | 2.29 | 2.27 | 4.03 | 4.00 | 4.02 | 2.25 |
-| `array_sum` | 2.28 | 2.26 | 4.04 | 4.03 | 4.02 | 2.17 |
+| `sum_loop` | 2.29 | 2.27 | 4.00 | 4.02 | 4.02 | 2.28 |
+| `fib` | 2.29 | 2.29 | 4.03 | 4.02 | 4.00 | 2.21 |
+| `prime_count` | 2.26 | 2.29 | 4.01 | 4.02 | 4.00 | 2.15 |
+| `collatz` | 2.29 | 2.27 | 4.02 | 4.01 | 4.03 | 2.27 |
+| `array_sum` | 2.28 | 2.30 | 4.03 | 4.01 | 4.02 | 2.24 |
+| `priority_queue` | 6.13 | 6.12 | 8.93 | 8.93 | 8.94 | 5.98 |
+| `list_sort` | 2.41 | 2.42 | 4.14 | 4.15 | 4.14 | 2.21 |
+| `string_churn` | 2.29 | 2.29 | 4.02 | 4.02 | 4.02 | 2.25 |
+| `hash_map` | 4.62 | 4.61 | 5.95 | 5.97 | 5.97 | 3.11 |
 
-## Build cost and binary size (median across the 5 benchmark programs)
+## Build cost and binary size (median across the 9 benchmark programs)
 
 | Implementation | Build time (ms) | Compiler peak RSS (MiB) | Binary size (KiB) |
 |---|---:|---:|---:|
-| mylang -O2 | 188.13 | 89.84 | 15.9 |
-| mylang -O3 | 183.91 | 89.87 | 15.9 |
-| C++ clang++ -O2 | 118.22 | 102.94 | 15.8 |
-| C++ clang++ -O3 | 107.96 | 103.03 | 15.8 |
-| C++ g++ -O2 | 124.80 | 45.41 | 15.7 |
-| Rust rustc opt-level=3 | 152.27 | 140.41 | 4270.0 |
+| mylang -O2 | 222.89 | 91.39 | 15.9 |
+| mylang -O3 | 225.06 | 91.48 | 15.9 |
+| C++ clang++ -O2 | 118.27 | 105.35 | 15.8 |
+| C++ clang++ -O3 | 119.55 | 105.18 | 15.8 |
+| C++ g++ -O2 | 156.90 | 46.54 | 15.8 |
+| Rust rustc opt-level=3 | 161.72 | 144.57 | 4270.2 |
 
 ## Benchmark notes
 
@@ -62,6 +70,10 @@ Generated: 2026-12-29 07:55:27 UTC
 - `prime_count` (input `1000000`, expected `78498`): Count primes <= 1,000,000 by trial division.
 - `collatz` (input `1000000`, expected `131434424`): Total Collatz stopping time for 1..1,000,000.
 - `array_sum` (input `10000000`, expected `50000805000000`): 16-element bounds-checked array: mutate one element and sum all 16 per round, 10M rounds.
+- `priority_queue` (input `500000`, expected `536834605012457`): Generic collections.PriorityQueue<int_64> binary min-heap: push/pop 500k deterministic LCG values vs C++ std::priority_queue and Rust BinaryHeap.
+- `list_sort` (input `12000`, expected `4802087065451`): collections.sort stable insertion sort on list<int> (12k LCG values, checksum) vs same insertion-sort algorithm on C++ std::vector and Rust Vec.
+- `string_churn` (input `1000000`, expected `60000000`): Owned string heap churn: 1M rounds of concat/clone/substring/overwrite/drop (64-byte base) vs C++ std::string and Rust String.
+- `hash_map` (input `1000000`, expected `974999416210 25021`): Built-in map<int,int> insert/get/has/remove workload (1M ops + partial removal) vs C++ std::unordered_map and Rust HashMap (semantic hash-table comparison).
 
 ## Reproduce
 

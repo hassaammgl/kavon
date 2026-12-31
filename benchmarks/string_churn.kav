@@ -1,0 +1,17 @@
+import io;
+import string;
+
+int main() {
+    int n = io.input_int();
+    string base = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!!";
+    rw int_64 total = 0;
+    for (rw int i = 0; i < n; i++) {
+        rw string a = string.concat(base, "xy");
+        string b = clone(a);
+        string c = string.substring(b, 1, 60);
+        total += int_64(string.length(c));
+        a = "x";
+    }
+    io.print(total);
+    return 0;
+}

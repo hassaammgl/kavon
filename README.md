@@ -946,42 +946,48 @@ Run them with:
 uv run python benchmarks/run_benchmarks.py
 ```
 
-Measured on an Intel i5-10210U (Linux, 2026-12-28 UTC; 2 warm-up rounds +
+Measured on an Intel i5-10210U (Linux, 2026-12-31 UTC; 2 warm-up rounds +
 median of 7 CPU-pinned, interleaved runs; full tables in
 [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md)):
 
 | Benchmark | Kavon -O2 | C++ clang++ -O2 | C++ g++ -O2 | Rust opt-level=3 |
 | --- | ---: | ---: | ---: | ---: |
-| `sum_loop` (500M loop; clang++ folds it to a formula) | 74.40 ms | 1.15 ms | 221.59 ms | 73.58 ms |
-| `fib` (recursive fib(40)) | 330.52 ms | 373.92 ms | 213.63 ms | 310.26 ms |
-| `prime_count` (primes ≤ 1,000,000) | 172.16 ms | 173.29 ms | 175.07 ms | 221.40 ms |
-| `collatz` (1..1,000,000 total stopping time) | 238.03 ms | 193.22 ms | 270.34 ms | 199.70 ms |
-| `array_sum` (16-element bounded array, 10M rounds) | 49.71 ms | 126.42 ms | 123.18 ms | 124.26 ms |
+| `sum_loop` (500M loop; clang++ folds to a formula) | 78.16 ms | 1.26 ms | 225.41 ms | 75.56 ms |
+| `fib` (recursive fib(40)) | 313.54 ms | 364.82 ms | 205.83 ms | 311.71 ms |
+| `prime_count` (primes ≤ 1,000,000) | 172.24 ms | 172.93 ms | 172.88 ms | 218.12 ms |
+| `collatz` (1..1,000,000 total stopping time) | 168.70 ms | 135.08 ms | 185.98 ms | 129.99 ms |
+| `array_sum` (16-element bounded array, 10M rounds) | 32.39 ms | 87.97 ms | 87.87 ms | 86.96 ms |
+| `priority_queue` (500k push/pop heap ops) | 122.88 ms | 71.95 ms | 89.08 ms | 72.28 ms |
+| `list_sort` (12k insertion sort + checksum) | 60.42 ms | 26.19 ms | 19.45 ms | 25.82 ms |
+| `string_churn` (1M owned-string alloc/clone/drop) | 65.45 ms | 75.38 ms | 78.98 ms | 154.66 ms |
+| `hash_map` (1M map ops + partial removal) | 16.79 ms | 21.06 ms | 30.62 ms | 55.69 ms |
 
-- **Optimization (v0.6):** `build` (`-O2` default) runs LLVM's default
-  per-module new-pass-manager pipeline before codegen. Compared with v0.5,
-  Kavon -O2 became ~13.9× faster on `sum_loop`, ~1.34× on `fib`, ~1.17× on
-  `prime_count`, ~2.71× on `collatz`, and ~12.3× on `array_sum`.
-- **After ownership (v0.7):** the numeric microbenchmarks show no ownership
-  regression (within run-to-run CPU variance). Relative to Rust, Kavon is
-  1.01–1.19× slower on `sum_loop`, `fib`, and `collatz`, and faster on
-  `prime_count` (1.29×) and `array_sum` (2.50×). Vs clang++ it is faster on
-  `fib` and `array_sum`, at parity on `prime_count`, ~1.23× slower on
-  `collatz`, and much slower on `sum_loop` where clang++ replaces the loop with
-  a closed-form formula. g++ is still ~1.55× faster on `fib`. These are
-  microbenchmarks; they do not prove parity on large real-world programs.
-- **Ownership memory check:** a native mylang loop that allocates two owned
-  strings per iteration for 1,000,000 iterations completes in ~40 ms with a
-  peak RSS of ~2.0 MiB, confirming loop/temporary drops free heap strings
-  instead of leaking them.
-- **Runtime memory:** these small CPU-bound programs peak at about 2.2–2.3 MiB
-  RSS for mylang and Rust, and about 4.0 MiB for the C++ binaries (which link
-  libstdc++).
-- **Binary size:** Kavon and C++ executables are about 15.8–15.9 KiB; the
-  unstripped Rust executables are about 4.27 MiB.
-- **Compiler cost:** median build time is about 188 ms for Kavon -O2, ~118 ms
-  for clang++, ~125 ms for g++, and ~152 ms for rustc. Compiler peak RSS is
-  about 90 MiB (mylang), 103 MiB (clang++), 45 MiB (g++), and 140 MiB (rustc).
+- **New in v0.21 benchmark suite:** verified comparisons for generic containers
+  (`priority_queue`), generic list algorithms (`list_sort`, same insertion-sort
+  algorithm in all languages), owned-string heap churn (`string_churn`), and
+  semantic hash-map workload (`hash_map`: built-in open addressing vs C++
+  `unordered_map`/Rust `HashMap`). Every benchmark output is checked against
+  the expected result for every implementation; `tests/test_benchmarks.py`
+  validates the manifest and Kavon benchmark outputs.
+- **Comparing results:** Kavon is faster than clang++ on `fib`, `array_sum`,
+  `prime_count` (parity), `string_churn` (~0.87×), and `hash_map` (~0.80×);
+  it is slower on `collatz` (~1.25×), `priority_queue` (~1.71×), `list_sort`
+  (~2.31×, generic bounds-checked list indexing vs vector), and `sum_loop`
+  (clang++ closed-form fold). `string_churn` and `hash_map` compare different
+  standard-library implementations/algorithms at the semantic level, so treat
+  them as workload comparisons rather than identical-code claims.
+- **Memory/build costs (v0.21 run):** peak RSS is ~2.3 MiB for numeric/string
+  Kavon workloads, ~6.1 MiB for `priority_queue`, ~4.6 MiB for `hash_map`;
+  C++ binaries are ~4–9 MiB due to libstdc++; Rust ~2.2–6.0 MiB. Median build
+  time is ~223 ms for Kavon -O2, ~118 ms for clang++, ~157 ms for g++, ~162 ms
+  for rustc; binary sizes remain ~15.9 KiB for Kavon/C++ and ~4.27 MiB for
+  unstripped Rust.
+- **Historical optimization checkpoints:** LLVM IR passes (v0.6) gave ~13.9×
+  on `sum_loop`, ~1.34× on `fib`, ~1.17× on `prime_count`, ~2.71× on
+  `collatz`, ~12.3× on `array_sum`; ownership/drop additions (v0.7) showed no
+  measurable regression in those numeric microbenchmarks. These are
+  environment-specific microbenchmarks and do not prove parity on all real-world
+  workloads.
 
 ## Not implemented yet
 

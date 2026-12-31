@@ -1,9 +1,9 @@
 # Benchmarks
 
 Same-algorithm benchmarks in `mylang`, C++ (clang++/g++), and Rust (rustc).
-Current results are from **mylang 0.7.0**, which runs LLVM's default per-module
+Current results are from **mylang 0.21.0**, which runs LLVM's default per-module
 new-pass-manager optimization pipeline before native codegen and includes
-ownership/move/borrow checks plus automatic string drops.
+ownership/move/borrow checks, automatic drops, generics, and collections.
 
 ## Run everything
 
@@ -51,19 +51,27 @@ are skipped; `mylang` is always benchmarked.
 | `prime_count` | `1000000` | `78498` | Trial-division primes; modulo division, nested loops, function calls. |
 | `collatz` | `1000000` | `131434424` | Iterative Collatz total stopping time; `% 2`, `/ 2`, branches, multiplication. |
 | `array_sum` | `10000000` | `50000805000000` | 16-element bounds-checked array: mutate one element and sum all 16 each round. |
+| `priority_queue` | `500000` | `536834605012457` | Generic `collections.PriorityQueue<int_64>` binary min-heap push/pop vs C++ `std::priority_queue` and Rust `BinaryHeap`. |
+| `list_sort` | `12000` | `4802087065451` | Same insertion-sort algorithm on `collections.sort(list<int>)` vs C++ `std::vector` and Rust `Vec`, plus checksum. |
+| `string_churn` | `1000000` | `60000000` | Owned string heap churn: concat/clone/substring/overwrite/drop (64-byte base) vs C++ `std::string` and Rust `String`. |
+| `hash_map` | `1000000` | `974999416210 25021` | Built-in `map<int,int>` insert/get/has/remove workload vs C++ `std::unordered_map` and Rust `HashMap` (semantic hash-table comparison). |
 
-## Headline results (v0.7.0, Intel i5-10210U, Linux, 2026-12-29 UTC)
+## Headline results (v0.21.0, Intel i5-10210U, Linux, 2026-12-31 UTC)
 
 See [`RESULTS.md`](RESULTS.md) for full tables, memory, build cost, and
 environment details.
 
 | Benchmark | mylang -O2 | C++ clang++ -O2 | C++ g++ -O2 | Rust opt-level=3 |
 | --- | ---: | ---: | ---: | ---: |
-| `sum_loop` | 74.40 ms | 1.15 ms | 221.59 ms | 73.58 ms |
-| `fib` | 330.52 ms | 373.92 ms | 213.63 ms | 310.26 ms |
-| `prime_count` | 172.16 ms | 173.29 ms | 175.07 ms | 221.40 ms |
-| `collatz` | 238.03 ms | 193.22 ms | 270.34 ms | 199.70 ms |
-| `array_sum` | 49.71 ms | 126.42 ms | 123.18 ms | 124.26 ms |
+| `sum_loop` | 78.16 ms | 1.26 ms | 225.41 ms | 75.56 ms |
+| `fib` | 313.54 ms | 364.82 ms | 205.83 ms | 311.71 ms |
+| `prime_count` | 172.24 ms | 172.93 ms | 172.88 ms | 218.12 ms |
+| `collatz` | 168.70 ms | 135.08 ms | 185.98 ms | 129.99 ms |
+| `array_sum` | 32.39 ms | 87.97 ms | 87.87 ms | 86.96 ms |
+| `priority_queue` | 122.88 ms | 71.95 ms | 89.08 ms | 72.28 ms |
+| `list_sort` | 60.42 ms | 26.19 ms | 19.45 ms | 25.82 ms |
+| `string_churn` | 65.45 ms | 75.38 ms | 78.98 ms | 154.66 ms |
+| `hash_map` | 16.79 ms | 21.06 ms | 30.62 ms | 55.69 ms |
 
 ### Improvement from wiring in the LLVM IR optimization pipeline (mylang -O2, v0.5 → v0.6)
 

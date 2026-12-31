@@ -18,7 +18,7 @@ Git checkpoint tags mark verified milestone states. Restore any checkpoint with
 ## Current status
 
 - Branch: `master`
-- Version: **v0.21.0** — 730 tests passing
+- Version: **v0.21.0** — 740 tests passing (benchmark validation included)
 - Completed: Pillar 1A–1E, Pillar 2A–2E, Pillar 3A
 - In progress: Pillar 3B (iteration/iterator protocol), Pillar 3C (full standard algorithms/callbacks)
 - Pending: Pillar 3D (balanced trees + hash-table robustness), Pillar 4–6, advanced Pillar 2 caveats
