@@ -374,8 +374,8 @@ def test_local_reference_inside_class_method_bare_field():
             "line 1: cannot mutably borrow 'x', declare it with 'rw'",
         ),
         (
-            "int main() { rw int x = 1; rw ref int r = x; ref int m = r; return r; }\n",
-            "line 1: cannot borrow 'x' as read-only while it is mutably borrowed",
+            "int main() { rw int x = 1; ref int r = x; ref int m = r; rw ref int w = x; return r; }\n",
+            "line 1: cannot mutably borrow 'x' while it is already borrowed",
         ),
     ],
 )

@@ -84,6 +84,9 @@ class Symbol:
     is_ref: bool = False
     ref_mutable: bool = False
     borrow_id: int | None = None
+    extra_borrow_ids: tuple[int, ...] = ()
+    ancestor_borrow_ids: tuple[int, ...] = ()
+    ref_origins: set[str] = field(default_factory=set)
     ref_place: tuple[str, ...] | None = None
     moved_paths: set[tuple[str, ...]] = field(default_factory=set)
 
@@ -104,9 +107,16 @@ class BorrowRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class RefReturnInfo:
+    param_indices: tuple[int, ...] = ()
+    from_self: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class FunctionSignature:
     return_type: LangType
     param_types: tuple[LangType, ...]
+    ref_return: RefReturnInfo | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,10 +130,11 @@ class FieldInfo:
 @dataclass(frozen=True, slots=True)
 class MethodInfo:
     name: str
-    return_type: Type
+    return_type: LangType
     param_types: tuple[LangType, ...]
     is_rw: bool
     line: int
+    ref_return: RefReturnInfo | None = None
 
 
 @dataclass(slots=True)
@@ -132,6 +143,10 @@ class ClassInfo:
     fields: tuple[FieldInfo, ...]
     field_index: dict[str, int]
     methods: dict[str, MethodInfo]
+    traits: frozenset[str] = frozenset()
+    has_custom_clone: bool = False
+    has_custom_drop: bool = False
+    line: int = 0
 
 
 INPUT_RETURN_TYPES = {
@@ -175,6 +190,8 @@ class TypeChecker:
         self._loop_states: list[LoopFrame] = []
         self._borrow_scopes: list[list[BorrowRecord]] = []
         self._next_borrow_id = 0
+        self._return_ref_info: RefReturnInfo | None = None
+        self._allowed_return_origins: set[str] = set()
 
     # ------------------------------------------------------------------
     # Ownership helpers
@@ -199,6 +216,12 @@ class TypeChecker:
             info = self._all_classes.get(var_type.name)
             if info is None:
                 return False
+            if (
+                info.has_custom_drop
+                or info.has_custom_clone
+                or "Drop" in info.traits
+            ):
+                return False
             return all(self._is_copy_type(field.var_type) for field in info.fields)
         return False
 
@@ -217,6 +240,7 @@ class TypeChecker:
                 self._canonicalize_type(var_type.target, line),
                 var_type.mutable,
                 var_type.auto,
+                var_type.lifetime,
             )
         if isinstance(var_type, ListType):
             return ListType(self._canonicalize_type(var_type.element, line))
@@ -259,7 +283,14 @@ class TypeChecker:
         return var_type
 
     def _canonicalize_param_type(self, var_type: LangType, line: int) -> LangType:
-        return self._canonicalize_type(var_type, line)
+        resolved = self._canonicalize_type(var_type, line)
+        if isinstance(resolved, ArrayType) and resolved.length is None:
+            raise CompileError(
+                "fixed-array parameters must use a reference type such as "
+                "ref int[]; fixed-array values are not supported by value",
+                line=line,
+            )
+        return resolved
 
     def _place_path_name(
         self, name: str, scope: dict[str, Symbol]
@@ -337,10 +368,14 @@ class TypeChecker:
         line: int,
         *,
         exclude_borrow_id: int | None = None,
+        exclude_borrow_ids: set[int] | None = None,
     ) -> None:
         display = self._place_display(place)
+        excluded = set(exclude_borrow_ids or ())
+        if exclude_borrow_id is not None:
+            excluded.add(exclude_borrow_id)
         for record in self._active_borrows():
-            if exclude_borrow_id is not None and record.id == exclude_borrow_id:
+            if record.id in excluded:
                 continue
             if not self._places_overlap(place, record.place):
                 continue
@@ -394,16 +429,245 @@ class TypeChecker:
             return expression.array or None
         return None
 
-    def _root_ref_borrow_id(
+    def _symbol_borrow_chain_ids(
+        self, symbol: Symbol | None
+    ) -> set[int]:
+        if symbol is None or not symbol.is_ref:
+            return set()
+        ids: set[int] = set()
+        if symbol.borrow_id is not None:
+            ids.add(symbol.borrow_id)
+        ids.update(symbol.extra_borrow_ids)
+        ids.update(symbol.ancestor_borrow_ids)
+        return ids
+
+    def _root_ref_borrow_ids(
         self, expression: Expr, scope: dict[str, Symbol]
-    ) -> int | None:
+    ) -> set[int]:
         root_name = self._root_variable_name(expression)
         if root_name is None:
+            return set()
+        return self._symbol_borrow_chain_ids(scope.get(root_name))
+
+    # ------------------------------------------------------------------
+    # Returned references and lifetime origins
+    # ------------------------------------------------------------------
+
+    def _resolve_ref_return(
+        self,
+        return_type: LangType,
+        param_types: Sequence[LangType],
+        is_method: bool,
+        line: int,
+        owner: str,
+    ) -> RefReturnInfo | None:
+        if not isinstance(return_type, RefType):
             return None
-        symbol = scope.get(root_name)
-        if symbol is not None and symbol.is_ref and symbol.borrow_id is not None:
-            return symbol.borrow_id
-        return None
+        if return_type.lifetime is not None:
+            label = return_type.lifetime
+            if is_method and label == "self":
+                return RefReturnInfo((), True)
+            matching = tuple(
+                index
+                for index, param_type in enumerate(param_types)
+                if isinstance(param_type, RefType)
+                and param_type.lifetime == label
+            )
+            if not matching:
+                raise CompileError(
+                    f"unknown lifetime '{label}' in returned reference of "
+                    f"{owner}; annotate a reference parameter with "
+                    f"ref<{label}>",
+                    line=line,
+                )
+            return RefReturnInfo(matching, False)
+        ref_indices = [
+            index
+            for index, param_type in enumerate(param_types)
+            if isinstance(param_type, RefType)
+        ]
+        if is_method:
+            if not ref_indices:
+                return RefReturnInfo((), True)
+            if len(ref_indices) == 1:
+                return RefReturnInfo((ref_indices[0],), False)
+            raise CompileError(
+                f"returned reference of {owner} is ambiguous; add a lifetime "
+                "annotation (ref<self> for the receiver or a matching "
+                "ref<name> lifetime on a reference parameter)",
+                line=line,
+            )
+        if not ref_indices:
+            raise CompileError(
+                f"returned reference of {owner} needs a reference parameter "
+                "to borrow from",
+                line=line,
+            )
+        if len(ref_indices) > 1:
+            raise CompileError(
+                f"returned reference of {owner} is ambiguous; add a lifetime "
+                "annotation such as ref<a> T to the return type and the "
+                "matching reference parameter",
+                line=line,
+            )
+        return RefReturnInfo((ref_indices[0],), False)
+
+    def _expression_origin_tokens(
+        self, expression: Expr, scope: dict[str, Symbol]
+    ) -> set[str]:
+        if isinstance(expression, Variable):
+            field = self._get_field(expression.name)
+            if field is not None:
+                return {"self"}
+            symbol = scope.get(expression.name)
+            if symbol is None or symbol.is_const:
+                return {"temporary"}
+            if symbol.is_ref:
+                return set(symbol.ref_origins) or {
+                    f"param:{expression.name}"
+                }
+            return {f"local:{expression.name}"}
+        if isinstance(expression, MemberAccess):
+            if (
+                expression.namespace_constant
+                or expression.array_length is not None
+                or expression.list_length
+                or expression.object_property
+            ):
+                return {"temporary"}
+            if expression.receiver is not None:
+                return self._expression_origin_tokens(
+                    expression.receiver, scope
+                )
+            if self._get_field(expression.object) is not None:
+                return {"self"}
+            return self._expression_origin_tokens(
+                Variable(expression.object, expression.line), scope
+            )
+        if isinstance(expression, Index):
+            if expression.receiver is not None:
+                if isinstance(expression.receiver.ty, ObjectType):
+                    return {"temporary"}
+                return self._expression_origin_tokens(
+                    expression.receiver, scope
+                )
+            symbol = scope.get(expression.array)
+            if symbol is not None and isinstance(symbol.var_type, ObjectType):
+                return {"temporary"}
+            if self._get_field(expression.array) is not None:
+                field = self._get_field(expression.array)
+                if field is not None and isinstance(field.var_type, ObjectType):
+                    return {"temporary"}
+                return {"self"}
+            return self._expression_origin_tokens(
+                Variable(expression.array, expression.line), scope
+            )
+        if isinstance(expression, (Call, MemberCall)):
+            if expression.returned_ref_type is not None:
+                return set(expression.returned_ref_origins) or {"temporary"}
+            return {"temporary"}
+        return {"temporary"}
+
+    def _expression_ref_mutable(
+        self, expression: Expr, scope: dict[str, Symbol]
+    ) -> bool:
+        if isinstance(expression, (Call, MemberCall)):
+            return (
+                isinstance(expression.returned_ref_type, RefType)
+                and expression.returned_ref_type.mutable
+            )
+        if isinstance(expression, Variable):
+            field = self._get_field(expression.name)
+            if field is not None:
+                return (
+                    field.mutable
+                    and self._current_method is not None
+                    and self._current_method.is_rw
+                )
+            symbol = scope.get(expression.name)
+            if symbol is None or symbol.is_const:
+                return False
+            if symbol.is_ref:
+                return symbol.ref_mutable
+            return symbol.mutable
+        if isinstance(expression, MemberAccess):
+            if (
+                expression.namespace_constant
+                or expression.array_length is not None
+                or expression.list_length
+                or expression.object_property
+                or expression.class_name is None
+                or expression.field_index < 0
+            ):
+                return False
+            class_info = self._all_classes[expression.class_name]
+            field = class_info.fields[expression.field_index]
+            if not field.mutable:
+                return False
+            if expression.receiver is not None:
+                return self._expression_ref_mutable(
+                    expression.receiver, scope
+                )
+            if self._get_field(expression.object) is not None:
+                return (
+                    self._get_field(expression.object).mutable  # type: ignore[union-attr]
+                    and self._current_method is not None
+                    and self._current_method.is_rw
+                )
+            return self._expression_ref_mutable(
+                Variable(expression.object, expression.line), scope
+            )
+        if isinstance(expression, Index):
+            if expression.receiver is not None:
+                if isinstance(expression.receiver.ty, ObjectType):
+                    return False
+                return self._expression_ref_mutable(
+                    expression.receiver, scope
+                )
+            symbol = scope.get(expression.array)
+            if symbol is not None:
+                if isinstance(symbol.var_type, ObjectType):
+                    return False
+                if symbol.is_ref:
+                    return symbol.ref_mutable
+                return symbol.mutable
+            field = self._get_field(expression.array)
+            if field is not None:
+                if isinstance(field.var_type, ObjectType):
+                    return False
+                return (
+                    field.mutable
+                    and self._current_method is not None
+                    and self._current_method.is_rw
+                )
+            return False
+        return False
+
+    def _instantiate_ref_origins(
+        self,
+        ref_info: RefReturnInfo | None,
+        args: Sequence[Expr],
+        receiver: Expr | None,
+        scope: dict[str, Symbol],
+    ) -> set[str]:
+        if ref_info is None:
+            return {"temporary"}
+        origins: set[str] = set()
+        if ref_info.from_self:
+            if receiver is not None:
+                origins.update(
+                    self._expression_origin_tokens(receiver, scope)
+                )
+            else:
+                origins.add("self")
+        for index in ref_info.param_indices:
+            if index >= len(args):
+                continue
+            arg = args[index]
+            if isinstance(arg, Borrow):
+                arg = arg.operand
+            origins.update(self._expression_origin_tokens(arg, scope))
+        return origins or {"temporary"}
 
     def _check_place_access(
         self,
@@ -415,9 +679,9 @@ class TypeChecker:
         place = self._place_path(expression, scope)
         if place is None:
             return
-        exclude = self._root_ref_borrow_id(expression, scope)
+        exclude = self._root_ref_borrow_ids(expression, scope)
         self._place_borrow_check(
-            place, mode, line, exclude_borrow_id=exclude
+            place, mode, line, exclude_borrow_ids=exclude
         )
 
     def _check_place_access_extra(
@@ -431,9 +695,9 @@ class TypeChecker:
         place = self._place_path(expression, scope)
         if place is None:
             return
-        exclude = self._root_ref_borrow_id(expression, scope)
+        exclude = self._root_ref_borrow_ids(expression, scope)
         self._place_borrow_check(
-            place + extra, mode, line, exclude_borrow_id=exclude
+            place + extra, mode, line, exclude_borrow_ids=exclude
         )
 
     def _check_named_place(
@@ -448,13 +712,9 @@ class TypeChecker:
         if place is None:
             return
         symbol = scope.get(name)
-        exclude = (
-            symbol.borrow_id
-            if symbol is not None and symbol.is_ref
-            else None
-        )
+        exclude = self._symbol_borrow_chain_ids(symbol)
         self._place_borrow_check(
-            place + extra, mode, line, exclude_borrow_id=exclude
+            place + extra, mode, line, exclude_borrow_ids=exclude
         )
 
     def _move_path_info(
@@ -663,6 +923,8 @@ class TypeChecker:
         }
 
     def _is_place_expression(self, expression: Expr) -> bool:
+        if isinstance(expression, (Call, MemberCall)):
+            return isinstance(expression.returned_ref_type, RefType)
         if isinstance(expression, Variable):
             return True
         if isinstance(expression, Index):
@@ -842,6 +1104,73 @@ class TypeChecker:
         if name in self._imported_names:
             raise CompileError(f"'{name}' is an imported library name", line=line)
 
+    def _validate_class_lifecycle(self, info: ClassInfo) -> None:
+        for method in info.methods.values():
+            if method.name == "clone":
+                if "Clone" not in info.traits:
+                    raise CompileError(
+                        f"method 'clone' of class '{info.name}' requires "
+                        f"'class {info.name} implements Clone'",
+                        line=method.line,
+                    )
+                if method.param_types:
+                    raise CompileError(
+                        f"clone method of class '{info.name}' must not take "
+                        "parameters",
+                        line=method.line,
+                    )
+                if method.is_rw:
+                    raise CompileError(
+                        f"clone method of class '{info.name}' must be read-only",
+                        line=method.line,
+                    )
+                if method.return_type != ClassType(info.name):
+                    raise CompileError(
+                        f"clone method of class '{info.name}' must return "
+                        f"{info.name}, found {method.return_type.value}",
+                        line=method.line,
+                    )
+            if method.name == "drop":
+                if "Drop" not in info.traits:
+                    raise CompileError(
+                        f"method 'drop' of class '{info.name}' requires "
+                        f"'class {info.name} implements Drop'",
+                        line=method.line,
+                    )
+                if method.param_types:
+                    raise CompileError(
+                        f"drop method of class '{info.name}' must not take "
+                        "parameters",
+                        line=method.line,
+                    )
+                if method.return_type is not Type.VOID:
+                    raise CompileError(
+                        f"drop method of class '{info.name}' must return void",
+                        line=method.line,
+                    )
+        info.has_custom_clone = "clone" in info.methods
+        info.has_custom_drop = "drop" in info.methods
+        if "Copy" in info.traits:
+            if "Drop" in info.traits or info.has_custom_drop:
+                raise CompileError(
+                    f"class '{info.name}' cannot implement both Copy and Drop",
+                    line=info.line,
+                )
+            if info.has_custom_clone:
+                raise CompileError(
+                    f"class '{info.name}' implements Copy and cannot define a "
+                    "custom clone method",
+                    line=info.line,
+                )
+            for field in info.fields:
+                if not self._is_copy_type(field.var_type):
+                    raise CompileError(
+                        f"class '{info.name}' cannot implement Copy because "
+                        f"field '{field.name}' has owning type "
+                        f"{field.var_type.value}",
+                        line=info.line,
+                    )
+
     def _check_module_body(self, unit: ModuleUnit, is_root: bool) -> None:
         program = unit.program
         self._current_class = None
@@ -912,29 +1241,64 @@ class TypeChecker:
                 self._all_classes[canonical] = info
 
         for info in self._classes.values():
-            info.methods = {
-                name: MethodInfo(
+            rebuilt_methods: dict[str, MethodInfo] = {}
+            for name, method in info.methods.items():
+                return_type = self._canonicalize_type(
+                    method.return_type, method.line
+                )
+                if isinstance(return_type, ArrayType) and return_type.length is None:
+                    raise CompileError(
+                        "fixed-array return types must use ref int[]",
+                        line=method.line,
+                    )
+                param_types = tuple(
+                    self._canonicalize_param_type(param_type, method.line)
+                    for param_type in method.param_types
+                )
+                ref_return = self._resolve_ref_return(
+                    return_type,
+                    param_types,
+                    True,
+                    method.line,
+                    f"method '{info.name}.{name}'",
+                )
+                rebuilt_methods[name] = MethodInfo(
                     method.name,
-                    self._canonicalize_type(method.return_type, method.line),
-                    tuple(
-                        self._canonicalize_param_type(param_type, method.line)
-                        for param_type in method.param_types
-                    ),
+                    return_type,
+                    param_types,
                     method.is_rw,
                     method.line,
+                    ref_return,
                 )
-                for name, method in info.methods.items()
-            }
+            info.methods = rebuilt_methods
+
+        for info in self._classes.values():
+            self._validate_class_lifecycle(info)
 
         self._functions = {}
         for item in program.items:
             if isinstance(item, Function):
+                return_type = self._canonicalize_type(
+                    item.return_type, item.line
+                )
+                if isinstance(return_type, ArrayType) and return_type.length is None:
+                    raise CompileError(
+                        "fixed-array return types must use ref int[]",
+                        line=item.line,
+                    )
+                param_types = tuple(
+                    self._canonicalize_param_type(param.var_type, item.line)
+                    for param in item.params
+                )
+                ref_return = self._resolve_ref_return(
+                    return_type,
+                    param_types,
+                    False,
+                    item.line,
+                    f"function '{item.name}'",
+                )
                 self._functions[item.name] = FunctionSignature(
-                    self._canonicalize_type(item.return_type, item.line),
-                    tuple(
-                        self._canonicalize_param_type(param.var_type, item.line)
-                        for param in item.params
-                    ),
+                    return_type, param_types, ref_return
                 )
 
         if is_root:
@@ -969,17 +1333,35 @@ class TypeChecker:
         for field in declaration.fields:
             if field.name in field_index:
                 raise CompileError(f"'{field.name}' already declared", line=field.line)
+            if isinstance(field.var_type, RefType):
+                raise CompileError(
+                    "reference fields are not supported yet", line=field.line
+                )
+            if field.var_type is Type.VOID:
+                raise CompileError(
+                    "a field cannot have type void", line=field.line
+                )
+            if (
+                isinstance(field.var_type, ArrayType)
+                and field.var_type.length is None
+            ):
+                raise CompileError(
+                    "fixed-array fields are not supported yet", line=field.line
+                )
             field_index[field.name] = len(fields)
             fields.append(
                 FieldInfo(field.name, field.var_type, field.mutable, field.line)
             )
 
+        for trait in declaration.traits:
+            if trait not in {"Copy", "Clone", "Drop"}:
+                raise CompileError(
+                    f"unknown trait '{trait}'; supported traits are Copy, "
+                    "Clone, and Drop",
+                    line=declaration.line,
+                )
         methods: dict[str, MethodInfo] = {}
         for method in declaration.methods:
-            if method.name == "clone":
-                raise CompileError(
-                    "'clone' is a reserved builtin name", line=method.line
-                )
             if method.name in field_index or method.name in methods:
                 raise CompileError(f"'{method.name}' already declared", line=method.line)
             methods[method.name] = MethodInfo(
@@ -990,7 +1372,14 @@ class TypeChecker:
                 method.line,
             )
 
-        return ClassInfo(canonical_name, tuple(fields), field_index, methods)
+        return ClassInfo(
+            canonical_name,
+            tuple(fields),
+            field_index,
+            methods,
+            traits=frozenset(declaration.traits),
+            line=declaration.line,
+        )
 
     def _check_function(
         self, function: Function, global_scope: dict[str, Symbol]
@@ -1003,19 +1392,36 @@ class TypeChecker:
         self._next_borrow_id = 0
 
         self._loop_move_effects = []
-        scope = self._clone_scope(global_scope)
         signature = self._functions[function.name]
-        for param, param_type in zip(function.params, signature.param_types):
-            self._check_not_imported(param.name, function.line)
-            if param.name in scope:
-                raise CompileError(f"'{param.name}' already declared", line=function.line)
-            scope[param.name] = self._param_symbol(param_type)
+        self._return_ref_info = signature.ref_return
+        self._allowed_return_origins = set()
+        if signature.ref_return is not None:
+            for index in signature.ref_return.param_indices:
+                self._allowed_return_origins.add(
+                    f"param:{function.params[index].name}"
+                )
+            if signature.ref_return.from_self:
+                self._allowed_return_origins.add("self")
+        try:
+            scope = self._clone_scope(global_scope)
+            for param, param_type in zip(function.params, signature.param_types):
+                self._check_not_imported(param.name, function.line)
+                if param.name in scope:
+                    raise CompileError(f"'{param.name}' already declared", line=function.line)
+                scope[param.name] = self._param_symbol(
+                    param_type, param.name
+                )
 
-        termination, _ = self._check_block(function.body, scope, function.return_type)
-        if not termination:
-            raise CompileError(
-                f"'{function.name}' can end without return", line=function.line
+            termination, _ = self._check_block(
+                function.body, scope, signature.return_type
             )
+            if not termination and signature.return_type is not Type.VOID:
+                raise CompileError(
+                    f"'{function.name}' can end without return", line=function.line
+                )
+        finally:
+            self._return_ref_info = None
+            self._allowed_return_origins = set()
 
     def _check_class_methods(
         self, declaration: ClassDecl, global_scope: dict[str, Symbol]
@@ -1039,6 +1445,15 @@ class TypeChecker:
         self._loop_states = []
         self._borrow_scopes = []
         self._next_borrow_id = 0
+        self._return_ref_info = method_info.ref_return
+        self._allowed_return_origins = set()
+        if method_info.ref_return is not None:
+            for index in method_info.ref_return.param_indices:
+                self._allowed_return_origins.add(
+                    f"param:{declaration.params[index].name}"
+                )
+            if method_info.ref_return.from_self:
+                self._allowed_return_origins.add("self")
         try:
             self._loop_move_effects = []
             scope = self._clone_scope(global_scope)
@@ -1048,12 +1463,14 @@ class TypeChecker:
                     raise CompileError(
                         f"'{param.name}' already declared", line=declaration.line
                     )
-                scope[param.name] = self._param_symbol(param_type)
+                scope[param.name] = self._param_symbol(
+                    param_type, param.name
+                )
 
             termination, _ = self._check_block(
                 declaration.body, scope, method_info.return_type
             )
-            if not termination:
+            if not termination and method_info.return_type is not Type.VOID:
                 raise CompileError(
                     f"'{class_info.name}.{method_info.name}' can end without return",
                     line=declaration.line,
@@ -1062,14 +1479,19 @@ class TypeChecker:
             self._current_class = None
             self._current_method = None
             self._loop_depth = 0
+            self._return_ref_info = None
+            self._allowed_return_origins = set()
 
-    def _param_symbol(self, param_type: LangType) -> Symbol:
+    def _param_symbol(
+        self, param_type: LangType, name: str = ""
+    ) -> Symbol:
         if isinstance(param_type, RefType):
             return Symbol(
                 param_type.target,
                 mutable=param_type.mutable,
                 is_ref=True,
                 ref_mutable=param_type.mutable,
+                ref_origins={f"param:{name}"},
             )
         return Symbol(param_type, mutable=False)
 
@@ -1193,6 +1615,62 @@ class TypeChecker:
             expected, mutable=False, is_const=True, const_value=value
         )
 
+    @staticmethod
+    def _ref_targets_match(actual: LangType, expected: LangType) -> bool:
+        if isinstance(actual, ArrayType) and isinstance(expected, ArrayType):
+            if actual.element != expected.element:
+                return False
+            if expected.length is None:
+                return True
+            return actual.length == expected.length
+        return actual == expected
+
+    def _ref_call_source_expressions(
+        self, expression: Call | MemberCall, scope: dict[str, Symbol]
+    ) -> list[Expr]:
+        sources: list[Expr] = []
+        if expression.returned_ref_from_self:
+            if isinstance(expression, MemberCall):
+                if expression.receiver is not None:
+                    sources.append(expression.receiver)
+                elif expression.object:
+                    sources.append(
+                        Variable(expression.object, expression.line)
+                    )
+            else:
+                # Self-method call inside a method; receiver is 'self'.
+                sources.append(Variable("self", expression.line))
+        for index in expression.returned_ref_param_indices:
+            if index >= len(expression.args):
+                continue
+            arg = expression.args[index]
+            if isinstance(arg, Borrow):
+                arg = arg.operand
+            sources.append(arg)
+        return sources
+
+    def _collect_returned_ref_sources(
+        self,
+        expression: Call | MemberCall,
+        scope: dict[str, Symbol],
+    ) -> list[tuple[Expr, tuple[str, ...], set[int]]]:
+        result: list[tuple[Expr, tuple[str, ...], set[int]]] = []
+        for source in self._ref_call_source_expressions(expression, scope):
+            if isinstance(source, (Call, MemberCall)) and source.returned_ref_type is not None:
+                result.extend(
+                    self._collect_returned_ref_sources(source, scope)
+                )
+                continue
+            place = self._place_path(source, scope)
+            if place is None:
+                raise CompileError(
+                    "cannot bind a reference returned from a temporary value",
+                    line=expression.line,
+                )
+            exclude_ids = self._root_ref_borrow_ids(source, scope)
+            result.append((source, place, exclude_ids))
+        return result
+
     def _check_ref_let(
         self, statement: Let, declared: RefType, scope: dict[str, Symbol]
     ) -> None:
@@ -1200,9 +1678,79 @@ class TypeChecker:
         if not isinstance(value, Borrow):
             raise CompileError(
                 f"reference '{statement.name}' must be initialized with a "
-                "borrow such as '&x' or '&rw x'",
+                "borrow such as 'x'",
                 line=statement.line,
             )
+        operand = value.operand
+        if isinstance(operand, (Call, MemberCall)):
+            actual_type = self._check_expr(operand, scope, consume=False)
+            ref_type = operand.returned_ref_type
+            if not isinstance(ref_type, RefType):
+                raise CompileError(
+                    f"cannot initialize reference '{statement.name}' of type "
+                    f"{declared.value} with value of type {actual_type.value}",
+                    line=statement.line,
+                )
+            if not self._ref_targets_match(ref_type.target, declared.target):
+                raise CompileError(
+                    f"cannot initialize reference '{statement.name}' of type "
+                    f"{declared.value} with {ref_type.value}",
+                    line=statement.line,
+                )
+            if declared.mutable and not ref_type.mutable:
+                raise CompileError(
+                    f"cannot initialize reference '{statement.name}' of type "
+                    f"{declared.value} with {ref_type.value}",
+                    line=statement.line,
+                )
+            if self._name_taken(statement.name, scope):
+                raise CompileError(
+                    f"'{statement.name}' already declared", line=statement.line
+                )
+            sources = self._collect_returned_ref_sources(operand, scope)
+            if not sources:
+                raise CompileError(
+                    "cannot bind a reference returned without a borrowable "
+                    "source",
+                    line=statement.line,
+                )
+            mode = "borrow_rw" if declared.mutable else "borrow_ro"
+            borrow_ids: list[int] = []
+            places: list[tuple[str, ...]] = []
+            ancestor_ids: set[int] = set()
+            for _source, place, exclude_ids in sources:
+                self._place_borrow_check(
+                    place,
+                    mode,
+                    statement.line,
+                    exclude_borrow_ids=exclude_ids,
+                )
+                borrow_ids.append(
+                    self._add_borrow(
+                        place, declared.mutable, statement.name, statement.line
+                    )
+                )
+                places.append(place)
+                ancestor_ids.update(exclude_ids)
+            primary = borrow_ids[0]
+            extra = tuple(borrow_ids[1:])
+            scope[statement.name] = Symbol(
+                declared.target,
+                mutable=declared.mutable,
+                is_ref=True,
+                ref_mutable=declared.mutable,
+                borrow_id=primary,
+                extra_borrow_ids=extra,
+                ancestor_borrow_ids=tuple(sorted(ancestor_ids)),
+                ref_origins=set(operand.returned_ref_origins)
+                or {"temporary"},
+                ref_place=places[0],
+            )
+            value.ty = RefType(
+                declared.target, declared.mutable, declared.auto
+            )
+            return
+
         expected = RefType(declared.target, declared.mutable, declared.auto)
         operand_type, _base_name, place = self._check_borrow_operand(
             value, expected, scope, from_local_ref=True
@@ -1218,6 +1766,7 @@ class TypeChecker:
             raise CompileError(
                 f"'{statement.name}' already declared", line=statement.line
             )
+        ancestor_ids = self._root_ref_borrow_ids(operand, scope)
         borrow_id = self._add_borrow(
             place, declared.mutable, statement.name, statement.line
         )
@@ -1227,9 +1776,82 @@ class TypeChecker:
             is_ref=True,
             ref_mutable=declared.mutable,
             borrow_id=borrow_id,
+            ancestor_borrow_ids=tuple(sorted(ancestor_ids)),
+            ref_origins=self._expression_origin_tokens(operand, scope),
             ref_place=place,
         )
         value.ty = expected
+
+    def _check_return_reference(
+        self,
+        statement: Return,
+        return_type: RefType,
+        scope: dict[str, Symbol],
+    ) -> None:
+        expression = statement.value
+        if expression is None:
+            raise CompileError(
+                f"return type mismatch: expected {return_type.value}, "
+                "found no value",
+                line=statement.line,
+            )
+        actual_type = self._check_expr(expression, scope, consume=False)
+        if isinstance(expression, (Call, MemberCall)) and isinstance(
+            expression.returned_ref_type, RefType
+        ):
+            actual_target: LangType = expression.returned_ref_type.target
+            source_mutable = expression.returned_ref_type.mutable
+            origins = set(expression.returned_ref_origins) or {"temporary"}
+        else:
+            actual_target = actual_type
+            source_mutable = self._expression_ref_mutable(
+                expression, scope
+            )
+            origins = self._expression_origin_tokens(expression, scope)
+        if not self._ref_targets_match(actual_target, return_type.target):
+            raise CompileError(
+                f"return type mismatch: expected {return_type.value}, "
+                f"found {actual_target.value}",
+                line=statement.line,
+            )
+        if return_type.mutable and not source_mutable:
+            raise CompileError(
+                f"cannot return {return_type.value} from a read-only place",
+                line=statement.line,
+            )
+        local_origins = sorted(
+            origin for origin in origins if origin.startswith("local:")
+        )
+        if local_origins:
+            local_name = local_origins[0].split(":", 1)[1]
+            raise CompileError(
+                f"cannot return reference to local variable '{local_name}' or "
+                "its fields/elements",
+                line=statement.line,
+            )
+        if "temporary" in origins:
+            raise CompileError(
+                "cannot return reference to a temporary value",
+                line=statement.line,
+            )
+        if "self" in origins and not (
+            self._return_ref_info is not None
+            and self._return_ref_info.from_self
+        ):
+            raise CompileError(
+                "cannot return reference to the method receiver; use a "
+                "ref<self> return lifetime",
+                line=statement.line,
+            )
+        unmatched = origins - self._allowed_return_origins
+        if unmatched:
+            raise CompileError(
+                "returned reference does not match the declared return "
+                "lifetime; tie it to the correct reference parameter or the "
+                "receiver with a matching lifetime annotation",
+                line=statement.line,
+            )
+        expression.ty = return_type
 
     def _check_statement(
         self,
@@ -1238,6 +1860,24 @@ class TypeChecker:
         return_type: LangType,
     ) -> Termination:
         if isinstance(statement, Return):
+            if return_type is Type.VOID:
+                if statement.value is not None:
+                    raise CompileError(
+                        "a void function cannot return a value",
+                        line=statement.line,
+                    )
+                return "return"
+            if statement.value is None:
+                raise CompileError(
+                    f"return type mismatch: expected {return_type.value}, "
+                    "found no value",
+                    line=statement.line,
+                )
+            if isinstance(return_type, RefType):
+                self._check_return_reference(
+                    statement, return_type, scope
+                )
+                return "return"
             actual = self._check_expr(statement.value, scope, expected=return_type)
             if actual != return_type:
                 raise CompileError(
@@ -2002,10 +2642,12 @@ class TypeChecker:
                 self._current_class is not None
                 and expression.name in self._current_class.methods
             ):
-                return self._check_self_method_call(expression, scope)
+                return self._check_self_method_call(
+                    expression, scope, consume
+                )
             if expression.name in self._classes:
                 return self._check_constructor_call(expression, scope)
-            return self._check_function_call(expression, scope)
+            return self._check_function_call(expression, scope, consume)
 
         if isinstance(expression, Cast):
             if expression.target is Type.STRING:
@@ -2036,7 +2678,9 @@ class TypeChecker:
             )
 
         if isinstance(expression, MemberCall):
-            return self._check_member_call(expression, scope, expected)
+            return self._check_member_call(
+                expression, scope, expected, consume
+            )
 
         if isinstance(expression, Index):
             return self._check_index(expression, scope, consume, navigation)
@@ -2079,10 +2723,27 @@ class TypeChecker:
                 "cannot clone an array reference; pass the original array",
                 line=expression.line,
             )
+        if isinstance(arg_type, ClassType):
+            class_info = self._all_classes.get(arg_type.name)
+            if class_info is not None:
+                if (
+                    "Drop" in class_info.traits
+                    and "Clone" not in class_info.traits
+                ):
+                    raise CompileError(
+                        f"class '{class_info.name}' implements Drop; implement "
+                        "Clone to clone it",
+                        line=expression.line,
+                    )
+        allowed_place = isinstance(argument, (Variable, MemberAccess, Index))
+        if isinstance(argument, (Call, MemberCall)) and isinstance(
+            argument.returned_ref_type, RefType
+        ):
+            allowed_place = True
         if (
             self._is_owning_type(arg_type)
             and not isinstance(arg_type, Type)
-            and not isinstance(argument, (Variable, MemberAccess, Index))
+            and not allowed_place
         ):
             raise CompileError(
                 f"clone of type {arg_type.value} requires a variable, field, "
@@ -2198,13 +2859,63 @@ class TypeChecker:
         from_local_ref: bool = False,
     ) -> tuple[LangType, str, tuple[str, ...]]:
         operand = borrow.operand
+        if isinstance(operand, (Call, MemberCall)):
+            self._check_expr(operand, scope, consume=False)
+            ref_type = operand.returned_ref_type
+            if not isinstance(ref_type, RefType):
+                raise CompileError(
+                    "cannot borrow this value; borrow a variable, field, or array element",
+                    line=borrow.line,
+                )
+            if borrow.mutable and not ref_type.mutable:
+                raise CompileError(
+                    "cannot mutably borrow a read-only returned reference",
+                    line=borrow.line,
+                )
+            sources = self._collect_returned_ref_sources(operand, scope)
+            if not sources:
+                raise CompileError(
+                    "cannot borrow a reference returned without a borrowable source",
+                    line=borrow.line,
+                )
+            mode = "borrow_rw" if borrow.mutable else "borrow_ro"
+            base_name = "returned reference"
+            place = sources[0][1]
+            for source, source_place, exclude_ids in sources:
+                self._place_borrow_check(
+                    source_place,
+                    mode,
+                    borrow.line,
+                    exclude_borrow_ids=exclude_ids,
+                )
+                root = self._root_variable_name(source)
+                if root is not None:
+                    base_name = root
+                    place = source_place
+            borrow.ty = RefType(
+                ref_type.target, borrow.mutable, expected.auto, expected.lifetime
+            )
+            return ref_type.target, base_name, place
         if not isinstance(operand, (Variable, MemberAccess, Index)):
             raise CompileError(
                 "cannot borrow this value; borrow a variable, field, or array element",
                 line=borrow.line,
             )
         operand_type = self._check_expr(operand, scope, consume=False)
-        if isinstance(operand_type, ArrayType) and operand_type.length is None:
+        reborrow_array_ref = False
+        if isinstance(operand, Variable):
+            operand_symbol = scope.get(operand.name)
+            reborrow_array_ref = (
+                operand_symbol is not None
+                and operand_symbol.is_ref
+                and isinstance(operand_symbol.var_type, ArrayType)
+                and operand_symbol.var_type.length is None
+            )
+        if (
+            isinstance(operand_type, ArrayType)
+            and operand_type.length is None
+            and not reborrow_array_ref
+        ):
             raise CompileError(
                 "cannot borrow an array reference; pass the original array",
                 line=borrow.line,
@@ -2306,25 +3017,69 @@ class TypeChecker:
         place = self._place_path(operand, scope)
         if place is None:
             place = ("field:" + base_name,)
-        exclude_id = (
-            None
-            if from_local_ref
-            else self._root_ref_borrow_id(operand, scope)
-        )
+        exclude_ids = self._root_ref_borrow_ids(operand, scope)
         self._place_borrow_check(
             place,
             "borrow_rw" if borrow.mutable else "borrow_ro",
             borrow.line,
-            exclude_borrow_id=exclude_id,
+            exclude_borrow_ids=exclude_ids,
         )
-        borrow.ty = RefType(operand_type, borrow.mutable)
+        borrow.ty = RefType(
+            operand_type, borrow.mutable, expected.auto, expected.lifetime
+        )
         return operand_type, base_name, place
 
+    def _finish_reference_call(
+        self,
+        expression: Call | MemberCall,
+        result_type: LangType,
+        ref_info: RefReturnInfo | None,
+        receiver: Expr | None,
+        scope: dict[str, Symbol],
+        consume: bool,
+    ) -> LangType:
+        if not isinstance(result_type, RefType):
+            return result_type
+        if (
+            ref_info is not None
+            and ref_info.from_self
+            and receiver is not None
+            and not self._is_place_expression(receiver)
+        ):
+            raise CompileError(
+                "cannot return a reference to a temporary method receiver",
+                line=expression.line,
+            )
+        origins = self._instantiate_ref_origins(
+            ref_info, expression.args, receiver, scope
+        )
+        expression.returned_ref_type = result_type
+        expression.returned_ref_param_indices = (
+            ref_info.param_indices if ref_info is not None else ()
+        )
+        expression.returned_ref_from_self = bool(
+            ref_info is not None and ref_info.from_self
+        )
+        expression.returned_ref_origins = origins
+        if consume and self._is_owning_type(result_type.target):
+            raise CompileError(
+                "cannot move out of a returned reference; use clone(...)",
+                line=expression.line,
+            )
+        expression.ty = result_type.target
+        return result_type.target
+
     def _check_self_method_call(
-        self, expression: Call, scope: dict[str, Symbol]
+        self, expression: Call, scope: dict[str, Symbol], consume: bool = True
     ) -> LangType:
         assert self._current_class is not None
         method = self._current_class.methods[expression.name]
+        if expression.name == "drop" and "Drop" in self._current_class.traits:
+            raise CompileError(
+                "'drop' is a lifecycle hook called automatically; it cannot "
+                "be called directly",
+                line=expression.line,
+            )
         if len(expression.args) != len(method.param_types):
             raise CompileError(f"bad call to '{expression.name}'", line=expression.line)
         if method.is_rw:
@@ -2351,7 +3106,14 @@ class TypeChecker:
         )
         expression.self_method = True
         expression.ty = method.return_type
-        return method.return_type
+        return self._finish_reference_call(
+            expression,
+            method.return_type,
+            method.ref_return,
+            None,
+            scope,
+            consume,
+        )
 
     def _check_collection_constructor(
         self, expression: Call, scope: dict[str, Symbol]
@@ -2504,13 +3266,9 @@ class TypeChecker:
         place = self._place_path_name(expression.object, scope)
         if place is None:
             return
-        exclude = (
-            receiver.borrow_id
-            if receiver is not None and receiver.is_ref
-            else None
-        )
+        exclude = self._symbol_borrow_chain_ids(receiver)
         self._place_borrow_check(
-            place, mode, expression.line, exclude_borrow_id=exclude
+            place, mode, expression.line, exclude_borrow_ids=exclude
         )
 
     def _require_mutable_receiver(
@@ -2948,7 +3706,7 @@ class TypeChecker:
         return class_type
 
     def _check_function_call(
-        self, expression: Call, scope: dict[str, Symbol]
+        self, expression: Call, scope: dict[str, Symbol], consume: bool = True
     ) -> LangType:
         signature = self._functions.get(expression.name)
         if signature is None or len(signature.param_types) != len(expression.args):
@@ -2964,7 +3722,14 @@ class TypeChecker:
         expression.resolved_function = function_codegen_name(
             self._module_key, expression.name
         )
-        return signature.return_type
+        return self._finish_reference_call(
+            expression,
+            signature.return_type,
+            signature.ref_return,
+            None,
+            scope,
+            consume,
+        )
 
     def _check_builtin_namespace_call(
         self,
@@ -3377,6 +4142,7 @@ class TypeChecker:
         expression: MemberCall,
         scope: dict[str, Symbol],
         expected: LangType | None,
+        consume: bool = True,
     ) -> LangType:
         if expression.object in self._imported_names:
             module = expression.object
@@ -3411,7 +4177,14 @@ class TypeChecker:
                     module, expression.method
                 )
                 expression.ty = signature.return_type
-                return signature.return_type
+                return self._finish_reference_call(
+                    expression,
+                    signature.return_type,
+                    signature.ref_return,
+                    None,
+                    scope,
+                    consume,
+                )
             return self._check_builtin_namespace_call(
                 module, expression, scope, expected
             )
@@ -3454,6 +4227,12 @@ class TypeChecker:
                 raise CompileError(
                     f"bad call to '{expression.method}'", line=expression.line
                 )
+            if expression.method == "drop" and "Drop" in class_info.traits:
+                raise CompileError(
+                    "'drop' is a lifecycle hook called automatically; it "
+                    "cannot be called directly",
+                    line=expression.line,
+                )
             if method.is_rw:
                 self._ensure_mutable_place(
                     expression.receiver, scope, expression.line
@@ -3481,7 +4260,14 @@ class TypeChecker:
             )
             expression.class_name = class_info.name
             expression.ty = method.return_type
-            return method.return_type
+            return self._finish_reference_call(
+                expression,
+                method.return_type,
+                method.ref_return,
+                expression.receiver,
+                scope,
+                consume,
+            )
 
         symbol = scope.get(expression.object)
         if symbol is None:
@@ -3530,6 +4316,12 @@ class TypeChecker:
             raise CompileError(
                 f"bad call to '{expression.method}'", line=expression.line
             )
+        if expression.method == "drop" and "Drop" in class_info.traits:
+            raise CompileError(
+                "'drop' is a lifecycle hook called automatically; it cannot "
+                "be called directly",
+                line=expression.line,
+            )
         if method.is_rw and not symbol.mutable:
             raise CompileError(
                 f"cannot call mutating method '{expression.method}' on read-only "
@@ -3558,7 +4350,15 @@ class TypeChecker:
         )
         expression.class_name = class_info.name
         expression.ty = method.return_type
-        return method.return_type
+        receiver_expr = Variable(expression.object, expression.line)
+        return self._finish_reference_call(
+            expression,
+            method.return_type,
+            method.ref_return,
+            receiver_expr,
+            scope,
+            consume,
+        )
 
     def _check_index(
         self,

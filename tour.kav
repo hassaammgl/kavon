@@ -16,6 +16,16 @@ class Counter {
     }
 }
 
+class Resource implements Clone, Drop {
+    rw int id;
+    Resource clone() { return Resource(id + 1); }
+    rw void drop() { io.print("drop", id); }
+}
+
+ref int first_item(ref int[] values) {
+    return values[0];
+}
+
 int_64 wide(int_64 a, int_64 b) {
     return a + b;
 }
@@ -48,6 +58,15 @@ int main() {
     rw int array_sum = 0;
     for (rw int i = 0; i < values.length; i++) {
         array_sum += values[i];
+    }
+
+    Resource resource = Resource(1);
+    Resource resource_copy = clone(resource);
+    int first_copy = first_item(values);
+    if (true) {
+        ref int first_value = values[0];
+        io.print("lifecycle", resource.id, resource_copy.id,
+                 first_copy, first_value);
     }
 
     rw list<int> dynamic = list<int>();

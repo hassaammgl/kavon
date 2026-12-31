@@ -544,7 +544,7 @@ def test_owned_strings_are_freed_each_iteration(tmp_path):
         ),
         (
             "class C { int x; int clone() { return x; } }\nint main() { return 0; }\n",
-            "line 1: 'clone' is a reserved builtin name",
+            "line 1: method 'clone' of class 'C' requires 'class C implements Clone'",
         ),
         (
             'class U { string name; }\nint main() { U a = U("x"); U b = a; string s = a.name; return 0; }\n',

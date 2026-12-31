@@ -19,6 +19,7 @@ KEYWORDS = frozenset(
         "import",
         "int",
         "int_64",
+        "implements",
         "hashmap",
         "map",
         "object",
@@ -33,6 +34,7 @@ KEYWORDS = frozenset(
         "true",
         "list",
         "while",
+        "void",
     }
 )
 

@@ -98,16 +98,24 @@ class RefType:
     target: LangType
     mutable: bool
     auto: bool = False
+    lifetime: str | None = None
 
     @property
     def value(self) -> str:
+        prefix = ""
+        if self.lifetime is not None:
+            prefix = f"<{self.lifetime}>"
         if self.auto:
             return (
-                f"rw ref {self.target.value}"
+                f"rw ref{prefix} {self.target.value}"
                 if self.mutable
-                else f"ref {self.target.value}"
+                else f"ref{prefix} {self.target.value}"
             )
-        return f"&rw {self.target.value}" if self.mutable else f"&{self.target.value}"
+        return (
+            f"&rw{prefix} {self.target.value}"
+            if self.mutable
+            else f"&{prefix} {self.target.value}"
+        )
 
 
 LangType: TypeAlias = (

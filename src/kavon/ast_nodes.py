@@ -89,6 +89,18 @@ class Call:
     args: list[Expr]
     line: int
     ty: LangType | None = _annotation()
+    returned_ref_type: LangType | None = field(
+        default=None, init=False, compare=False, repr=False
+    )
+    returned_ref_param_indices: tuple[int, ...] = field(
+        default=(), init=False, compare=False, repr=False
+    )
+    returned_ref_from_self: bool = field(
+        default=False, init=False, compare=False, repr=False
+    )
+    returned_ref_origins: set[str] = field(
+        default_factory=set, init=False, compare=False, repr=False
+    )
     self_method: bool = field(default=False, init=False, compare=False, repr=False)
     resolved_function: str | None = field(
         default=None, init=False, compare=False, repr=False
@@ -134,6 +146,18 @@ class MemberCall:
     args: list[Expr]
     line: int
     ty: LangType | None = _annotation()
+    returned_ref_type: LangType | None = field(
+        default=None, init=False, compare=False, repr=False
+    )
+    returned_ref_param_indices: tuple[int, ...] = field(
+        default=(), init=False, compare=False, repr=False
+    )
+    returned_ref_from_self: bool = field(
+        default=False, init=False, compare=False, repr=False
+    )
+    returned_ref_origins: set[str] = field(
+        default_factory=set, init=False, compare=False, repr=False
+    )
     class_name: str | None = field(default=None, init=False, compare=False, repr=False)
     namespace_module: str | None = field(
         default=None, init=False, compare=False, repr=False
@@ -194,7 +218,7 @@ Expr: TypeAlias = (
 
 @dataclass(slots=True)
 class Return:
-    value: Expr
+    value: Expr | None
     line: int
 
 
@@ -356,6 +380,7 @@ class ClassDecl:
     fields: list[FieldDecl]
     methods: list[MethodDecl]
     line: int
+    traits: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)

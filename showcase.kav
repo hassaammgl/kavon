@@ -1,7 +1,7 @@
-// showcase.kav — how Kavon v0.11 code looks today.
+// showcase.kav — how Kavon v0.16 code looks today.
 // Covers: imports, const, classes, arrays, dynamic lists, loops,
-// ownership/moves, clone, borrows (ref / rw ref), string/math/io libraries,
-// and native-friendly code.
+// ownership/moves, clone, borrows (ref / rw ref), returned references,
+// lifecycle traits, string/math/io libraries, and native-friendly code.
 
 import io;
 import math;
@@ -54,6 +54,16 @@ int sum_values(ref int[] values) {
     return total;
 }
 
+ref int first_amount(ref int[] values) {
+    return values[0];
+}
+
+class AuditToken implements Clone, Drop {
+    rw int id;
+    AuditToken clone() { return AuditToken(id + 1); }
+    rw void drop() { io.print("audit drop", id); }
+}
+
 int main() {
     rw Account alice = Account("Alice", 1000);
 
@@ -64,6 +74,7 @@ int main() {
     // Borrow an array read-only, then deposit each value by value/move.
     rw int[] amounts = [50, 75, 100];
     int deposits = sum_values(amounts);
+    int first_deposit = first_amount(amounts);
     for (rw int i = 0; i < PASSES; i++) {
         alice.deposit(int_64(amounts[i]));
     }
@@ -118,6 +129,11 @@ int main() {
     bool close_enough = math.abs(root - 4.0) < TOLERANCE;
     bool pi_ok = math.PI > 3.14;
 
+    if (true) {
+        AuditToken token = AuditToken(1);
+        AuditToken copy = clone(token);
+        io.print("ref", first_deposit, "tokens", token.id, copy.id);
+    }
     io.print(summary);
     io.print("deposits", deposits, "balance", alice.balance, "bonus", bonus);
     io.print("tags", tags[0], tags_copy[0], tags.length, tags_copy.length);

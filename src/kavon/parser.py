@@ -232,22 +232,53 @@ class Parser:
             return ClassType(token.text)
         self._error(f"expected a type, found '{token.text}'")
 
+    def _parse_optional_lifetime(self) -> str | None:
+        if not self._accept("<"):
+            return None
+        token = self.current
+        if token.kind is not TokenKind.NAME:
+            self._error(f"expected a lifetime name, found '{token.text}'")
+        self.index += 1
+        self._expect(">")
+        return token.text
+
+    def _parse_ref_type(self, mutable: bool) -> RefType:
+        lifetime = self._parse_optional_lifetime()
+        return RefType(
+            self._parse_reference_target(), mutable, True, lifetime
+        )
+
+    def _parse_return_type(self) -> LangType:
+        if self._is_keyword("ref"):
+            self.index += 1
+            return self._parse_ref_type(False)
+        if (
+            (self._is_keyword("rw") or self._is_keyword("ro"))
+            and self._peek().kind is TokenKind.KEYWORD
+            and self._peek().text == "ref"
+        ):
+            mutable = self.current.text == "rw"
+            self.index += 2
+            return self._parse_ref_type(mutable)
+        if self._is_keyword("void"):
+            self.index += 1
+            return Type.VOID
+        return self._parse_variable_type()
+
     def _parse_param(self) -> Param:
         if self._is_keyword("ref"):
             self.index += 1
-            param_type: LangType = RefType(
-                self._parse_reference_target(), False, True
-            )
+            param_type: LangType = self._parse_ref_type(False)
         elif (
-            self._is_keyword("rw") or self._is_keyword("ro")
-        ) and self._peek().kind is TokenKind.KEYWORD and self._peek().text == "ref":
+            (self._is_keyword("rw") or self._is_keyword("ro"))
+            and self._peek().kind is TokenKind.KEYWORD
+            and self._peek().text == "ref"
+        ):
             mutable = self.current.text == "rw"
             self.index += 2
-            param_type = RefType(
-                self._parse_reference_target(), mutable, True
-            )
+            param_type = self._parse_ref_type(mutable)
         else:
-            param_type = self._parse_type()
+            param_type = self._parse_variable_type()
         return Param(self._name(), param_type)
 
     def _parse_variable_type(self) -> LangType:
@@ -333,7 +364,7 @@ class Parser:
 
     def _parse_function(self) -> Function:
         line = self.current.line
-        return_type = self._parse_type()
+        return_type = self._parse_return_type()
         name = self._name()
         self._expect("(")
 
@@ -349,6 +380,15 @@ class Parser:
         line = self.current.line
         self._expect("class")
         name = self._name()
+        traits: list[str] = []
+        if self._accept("implements"):
+            while True:
+                trait = self._name()
+                if trait in traits:
+                    self._error(f"trait '{trait}' listed twice")
+                traits.append(trait)
+                if not self._accept(","):
+                    break
         self._expect("{")
 
         fields: list[FieldDecl] = []
@@ -356,11 +396,17 @@ class Parser:
         while not self._accept("}"):
             member_line = self.current.line
             is_rw = False
-            if self._is_keyword("rw") or self._is_keyword("ro"):
+            if (
+                (self._is_keyword("rw") or self._is_keyword("ro"))
+                and not (
+                    self._peek().kind is TokenKind.KEYWORD
+                    and self._peek().text == "ref"
+                )
+            ):
                 is_rw = self.current.text == "rw"
                 self.index += 1
 
-            member_type = self._parse_type()
+            member_type = self._parse_return_type()
             member_name = self._name()
             if self._accept("("):
                 params: list[Param] = []
@@ -378,7 +424,7 @@ class Parser:
                 self._expect(";")
                 fields.append(FieldDecl(member_name, member_type, is_rw, member_line))
 
-        return ClassDecl(name, fields, methods, line)
+        return ClassDecl(name, fields, methods, line, tuple(traits))
 
     def _parse_const(self, expect_semicolon: bool = True) -> ConstDecl:
         line = self.current.line
@@ -495,6 +541,8 @@ class Parser:
 
         if self._is_keyword("return"):
             self.index += 1
+            if self._accept(";"):
+                return Return(None, line)
             value = self._parse_expression()
             self._expect(";")
             return Return(value, line)

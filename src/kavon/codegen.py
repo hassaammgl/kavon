@@ -102,7 +102,11 @@ class CodegenClass:
     name: str
     struct_type: ir.Type
     field_indices: dict[str, int]
-    field_types: list[Type]
+    field_types: list[LangType]
+    traits: frozenset[str] = frozenset()
+    has_custom_clone: bool = False
+    has_custom_drop: bool = False
+    alive_index: int | None = None
 
 
 @dataclass(slots=True)
@@ -169,18 +173,92 @@ class Codegen:
         # that names like sin/printf/malloc cannot collide with C runtime symbols.
         return "main" if name == "main" else f"$fn${name}"
 
+    def _resolve_unit_type(
+        self, unit: ModuleUnit, lang_type: LangType
+    ) -> LangType:
+        if isinstance(lang_type, RefType):
+            return RefType(
+                self._resolve_unit_type(unit, lang_type.target),
+                lang_type.mutable,
+                lang_type.auto,
+                lang_type.lifetime,
+            )
+        if isinstance(lang_type, ArrayType):
+            return ArrayType(
+                self._resolve_unit_type(unit, lang_type.element),
+                lang_type.length,
+            )
+        if isinstance(lang_type, ClassType):
+            if "." in lang_type.name:
+                return lang_type
+            return ClassType(self._class_name(unit, lang_type.name))
+        if isinstance(lang_type, ListType):
+            return ListType(self._resolve_unit_type(unit, lang_type.element))
+        if isinstance(lang_type, MapType):
+            return MapType(
+                self._resolve_unit_type(unit, lang_type.key),
+                self._resolve_unit_type(unit, lang_type.value_type),
+            )
+        if isinstance(lang_type, (SetType, StackType, QueueType)):
+            return type(lang_type)(
+                self._resolve_unit_type(unit, lang_type.element)
+            )
+        if isinstance(lang_type, ObjectType):
+            return ObjectType(
+                self._resolve_unit_type(unit, lang_type.value_type)
+            )
+        return lang_type
+
+    def _normalize_ast_types(self, units: Sequence[ModuleUnit]) -> None:
+        for unit in units:
+            for item in unit.program.items:
+                if isinstance(item, Function):
+                    item.return_type = self._resolve_unit_type(
+                        unit, item.return_type
+                    )
+                    for param in item.params:
+                        param.var_type = self._resolve_unit_type(
+                            unit, param.var_type
+                        )
+                elif isinstance(item, ClassDecl):
+                    for field in item.fields:
+                        field.var_type = self._resolve_unit_type(
+                            unit, field.var_type
+                        )
+                    for method in item.methods:
+                        method.return_type = self._resolve_unit_type(
+                            unit, method.return_type
+                        )
+                        for param in method.params:
+                            param.var_type = self._resolve_unit_type(
+                                unit, param.var_type
+                            )
+
     def compile(self, compilation: Compilation) -> str:
         """Generate LLVM IR for a checked compilation."""
         units = self._units(compilation)
         function_decls: dict[int, ir.Function] = {}
         method_decls: dict[int, ir.Function] = {}
+        self._normalize_ast_types(units)
 
         for unit in units:
             for item in unit.program.items:
                 if isinstance(item, ClassDecl):
-                    struct_type = ir.LiteralStructType(
-                        [self._ir_type(field.var_type) for field in item.fields]
+                    traits = frozenset(item.traits)
+                    has_custom_clone = "Clone" in traits and any(
+                        method.name == "clone" for method in item.methods
                     )
+                    has_custom_drop = "Drop" in traits and any(
+                        method.name == "drop" for method in item.methods
+                    )
+                    elements = [
+                        self._ir_type(field.var_type) for field in item.fields
+                    ]
+                    alive_index = None
+                    if has_custom_drop:
+                        alive_index = len(elements)
+                        elements.append(I8)
+                    struct_type = ir.LiteralStructType(elements)
                     canonical = self._class_name(unit, item.name)
                     self.classes[canonical] = CodegenClass(
                         name=canonical,
@@ -190,6 +268,10 @@ class Codegen:
                             for index, field in enumerate(item.fields)
                         },
                         field_types=[field.var_type for field in item.fields],
+                        traits=traits,
+                        has_custom_clone=has_custom_clone,
+                        has_custom_drop=has_custom_drop,
+                        alive_index=alive_index,
                     )
 
         for unit in units:
@@ -256,9 +338,13 @@ class Codegen:
         self.cleanup_groups.append([])
         self._declare_params(scope, function.params, func.args)
         if not self._emit_block(function.body, scope):
-            raise RuntimeError(
-                f"internal compiler error: '{function.name}' has no return on all paths"
-            )
+            if function.return_type is Type.VOID:
+                if not self.builder.block.is_terminated:
+                    self.builder.ret_void()
+            else:
+                raise RuntimeError(
+                    f"internal compiler error: '{function.name}' has no return on all paths"
+                )
 
         self.slot_builder.branch(start)
         self.cleanup_groups = []
@@ -280,10 +366,14 @@ class Codegen:
         self.cleanup_groups.append([])
         self._declare_params(scope, method.params, func.args[1:])
         if not self._emit_block(method.body, scope):
-            raise RuntimeError(
-                f"internal compiler error: '{canonical_class}.{method.name}' "
-                "has no return on all paths"
-            )
+            if method.return_type is Type.VOID:
+                if not self.builder.block.is_terminated:
+                    self.builder.ret_void()
+            else:
+                raise RuntimeError(
+                    f"internal compiler error: '{canonical_class}.{method.name}' "
+                    "has no return on all paths"
+                )
 
         self.slot_builder.branch(start)
         self.current_class_name = None
@@ -374,7 +464,10 @@ class Codegen:
         if isinstance(lang_type, ClassType):
             return self.classes[lang_type.name].struct_type
         if isinstance(lang_type, RefType):
-            return ir.PointerType(self._ir_type(lang_type.target))
+            target = lang_type.target
+            if isinstance(target, ArrayType) and target.length is None:
+                return self._array_ref_struct_type(target)
+            return ir.PointerType(self._ir_type(target))
         return IR_TYPES[lang_type]
 
     def _array_ref_struct_type(self, array_type: ArrayType) -> ir.LiteralStructType:
@@ -444,14 +537,15 @@ class Codegen:
                 return pointer, info.field_types[index]
         raise RuntimeError(f"internal compiler error: no receiver '{name}'")
 
-    @staticmethod
-    def _is_lvalue_expression(expression: Expr) -> bool:
+    def _is_lvalue_expression(self, expression: Expr) -> bool:
+        if isinstance(expression, (Call, MemberCall)):
+            return isinstance(expression.returned_ref_type, RefType)
         if isinstance(expression, Variable):
             return True
         if isinstance(expression, Index):
             if expression.receiver is None:
                 return True
-            return Codegen._is_lvalue_expression(expression.receiver)
+            return self._is_lvalue_expression(expression.receiver)
         if isinstance(expression, MemberAccess):
             if (
                 expression.namespace_constant
@@ -460,7 +554,7 @@ class Codegen:
             ):
                 return False
             if expression.receiver is not None:
-                return Codegen._is_lvalue_expression(expression.receiver)
+                return self._is_lvalue_expression(expression.receiver)
             return True
         return False
 
@@ -510,6 +604,17 @@ class Codegen:
     def _emit_lvalue_pointer(
         self, expression: Expr, scope: dict[str, VarSlot]
     ) -> ir.Value:
+        if isinstance(expression, (Call, MemberCall)) and isinstance(
+            expression.returned_ref_type, RefType
+        ):
+            raw = self._emit_ref_call_value(expression, scope)
+            target = expression.returned_ref_type.target
+            if isinstance(target, ArrayType) and target.length is None:
+                fat_type = self._array_ref_struct_type(target)
+                temp = self.slot_builder.alloca(fat_type, name="ref.array.temp")
+                self.builder.store(raw, temp)
+                return temp
+            return raw
         if isinstance(expression, Variable):
             return self._variable_slot(scope, expression.name)
         if isinstance(expression, MemberAccess):
@@ -665,6 +770,12 @@ class Codegen:
         if isinstance(lang_type, ClassType):
             info = self.classes.get(lang_type.name)
             if info is None:
+                return False
+            if (
+                info.has_custom_drop
+                or info.has_custom_clone
+                or "Drop" in info.traits
+            ):
                 return False
             return all(self._is_copy_type(field) for field in info.field_types)
         return False
@@ -1008,6 +1119,19 @@ class Codegen:
             return
         if isinstance(lang_type, ClassType):
             info = self.classes[lang_type.name]
+            if info.has_custom_drop and info.alive_index is not None:
+                alive_ptr = self.builder.gep(
+                    address,
+                    [ir.Constant(I32, 0), ir.Constant(I32, info.alive_index)],
+                )
+                alive = self.builder.load(alive_ptr)
+                live = self.builder.icmp_signed(
+                    "!=", alive, ir.Constant(I8, 0)
+                )
+                with self.builder.if_then(live, likely=False):
+                    self.builder.store(ir.Constant(I8, 0), alive_ptr)
+                    func = self.methods[(info.name, "drop")]
+                    self.builder.call(func, [address])
             for index, field_type in enumerate(info.field_types):
                 if self._is_owning_type(field_type):
                     field_ptr = self.builder.gep(
@@ -1090,7 +1214,16 @@ class Codegen:
             return
 
         if isinstance(statement, Return):
-            value = self._emit_expr(statement.value, scope)
+            if statement.value is None:
+                self._emit_drops_to_depth(0)
+                self.builder.ret_void()
+                return
+            if isinstance(statement.value.ty, RefType):
+                value = self._emit_return_ref_value(
+                    statement.value, scope
+                )
+            else:
+                value = self._emit_expr(statement.value, scope)
             self._emit_drops_to_depth(0)
             self.builder.ret(value)
             return
@@ -1102,6 +1235,31 @@ class Codegen:
                     raise RuntimeError(
                         "internal compiler error: reference without borrow"
                     )
+                operand = statement.value.operand
+                if isinstance(operand, (Call, MemberCall)) and isinstance(
+                    operand.returned_ref_type, RefType
+                ):
+                    value = self._emit_ref_call_value(operand, scope)
+                    if (
+                        isinstance(target_type, ArrayType)
+                        and target_type.length is None
+                    ):
+                        self._declare(
+                            scope,
+                            statement.name,
+                            self._array_ref_struct_type(target_type),
+                            value,
+                            target_type,
+                        )
+                    else:
+                        self._declare_ref(
+                            scope,
+                            statement.name,
+                            self._ir_type(target_type),
+                            value,
+                            target_type,
+                        )
+                    return
                 if (
                     isinstance(target_type, ArrayType)
                     and target_type.length is None
@@ -1518,6 +1676,15 @@ class Codegen:
         """
         if isinstance(expression, StringLiteral):
             return self._string_ptr(expression.value)
+        if isinstance(expression, (Call, MemberCall)) and isinstance(
+            expression.returned_ref_type, RefType
+        ):
+            raw = self._emit_ref_call_value(expression, scope)
+            if isinstance(expression.returned_ref_type.target, ArrayType):
+                raise RuntimeError(
+                    "internal compiler error: string read from array ref"
+                )
+            return self.builder.load(raw)
         if isinstance(expression, Variable):
             if expression.const_value is not None:
                 return self._string_ptr(str(expression.const_value))
@@ -1597,6 +1764,10 @@ class Codegen:
     def _emit_place_pointer(
         self, expression: Expr, scope: dict[str, VarSlot]
     ) -> ir.Value:
+        if isinstance(expression, (Call, MemberCall)) and isinstance(
+            expression.returned_ref_type, RefType
+        ):
+            return self._emit_lvalue_pointer(expression, scope)
         if isinstance(expression, Variable):
             return self._variable_slot(scope, expression.name)
         if isinstance(expression, MemberAccess):
@@ -1611,6 +1782,32 @@ class Codegen:
             return self._emit_lvalue_pointer(expression, scope)
         raise RuntimeError("internal compiler error: expression is not a place")
 
+    def _emit_return_ref_value(
+        self, expression: Expr, scope: dict[str, VarSlot]
+    ) -> ir.Value:
+        ref_type = expression.ty
+        if not isinstance(ref_type, RefType):
+            raise RuntimeError(
+                "internal compiler error: return ref without ref type"
+            )
+        target = ref_type.target
+        if isinstance(expression, (Call, MemberCall)) and isinstance(
+            expression.returned_ref_type, RefType
+        ):
+            return self._emit_ref_call_value(expression, scope)
+        if isinstance(expression, Variable):
+            slot = scope.get(expression.name)
+            if (
+                slot is not None
+                and isinstance(target, ArrayType)
+                and target.length is None
+                and not slot.is_ref
+                and isinstance(slot.lang_type, ArrayType)
+                and slot.lang_type.length is None
+            ):
+                return self._load_slot(slot)
+        return self._emit_lvalue_pointer(expression, scope)
+
     def _emit_borrow_pointer(
         self, operand: Expr, scope: dict[str, VarSlot]
     ) -> ir.Value:
@@ -1620,17 +1817,37 @@ class Codegen:
         self, borrow: Borrow, scope: dict[str, VarSlot]
     ) -> ir.Value:
         expected = borrow.ty
+        operand = borrow.operand
+        if isinstance(operand, (Call, MemberCall)) and isinstance(
+            operand.returned_ref_type, RefType
+        ):
+            return self._emit_ref_call_value(operand, scope)
         if (
             isinstance(expected, RefType)
             and isinstance(expected.target, ArrayType)
             and expected.target.length is None
         ):
-            operand_type = borrow.operand.ty
+            if isinstance(operand, Variable):
+                slot = scope.get(operand.name)
+                if (
+                    slot is not None
+                    and not slot.is_ref
+                    and isinstance(slot.lang_type, ArrayType)
+                    and slot.lang_type.length is None
+                ):
+                    return self._load_slot(slot)
+            operand_type = operand.ty
             if not isinstance(operand_type, ArrayType) or operand_type.length is None:
+                if isinstance(operand_type, ArrayType):
+                    base = self._emit_place_pointer(operand, scope)
+                    fat_type = self._array_ref_struct_type(expected.target)
+                    fat = self.builder.load(base) if isinstance(base.type, ir.PointerType) and isinstance(base.type.pointee, ir.LiteralStructType) else None
+                    if fat is not None:
+                        return fat
                 raise RuntimeError(
                     "internal compiler error: bad array borrow operand"
                 )
-            base = self._emit_place_pointer(borrow.operand, scope)
+            base = self._emit_place_pointer(operand, scope)
             data = self.builder.gep(
                 base, [ir.Constant(I32, 0), ir.Constant(I32, 0)]
             )
@@ -1641,7 +1858,7 @@ class Codegen:
                 result, ir.Constant(I32, operand_type.length), 1
             )
             return result
-        return self._emit_borrow_pointer(borrow.operand, scope)
+        return self._emit_borrow_pointer(operand, scope)
 
     def _emit_call_args(
         self, args: Sequence[Expr], scope: dict[str, VarSlot]
@@ -1679,6 +1896,11 @@ class Codegen:
         if lang_type is Type.STRING:
             source = self.builder.load(address)
             return self._emit_clone_string(source, line)
+        if isinstance(lang_type, ClassType):
+            info = self.classes[lang_type.name]
+            if info.has_custom_clone:
+                func = self.methods[(info.name, "clone")]
+                return self.builder.call(func, [address])
         if self._is_owning_type(lang_type):
             return self._emit_clone_address(address, lang_type, line)
         return self.builder.load(address)
@@ -1784,6 +2006,10 @@ class Codegen:
                     field_ptr, field_type, line
                 )
                 result = self.builder.insert_value(result, field, index)
+            if info.alive_index is not None:
+                result = self.builder.insert_value(
+                    result, ir.Constant(I8, 1), info.alive_index
+                )
             return result
         if self._is_sequence_type(lang_type):
             return self._emit_clone_list(address, lang_type, line)
@@ -1800,6 +2026,20 @@ class Codegen:
         arg_type = argument.ty
         if arg_type is None:
             raise RuntimeError("internal compiler error: clone without type")
+        if isinstance(arg_type, ClassType):
+            info = self.classes[arg_type.name]
+            if info.has_custom_clone:
+                func = self.methods[(info.name, "clone")]
+                if self._is_lvalue_expression(argument):
+                    address = self._emit_place_pointer(argument, scope)
+                else:
+                    value = self._emit_expr(argument, scope)
+                    temp = self.slot_builder.alloca(
+                        info.struct_type, name="clone.self"
+                    )
+                    self.builder.store(value, temp)
+                    address = temp
+                return self.builder.call(func, [address])
         if arg_type is Type.STRING:
             mark = len(self._owned_temps)
             source = self._emit_string_read(argument, scope)
@@ -2964,6 +3204,60 @@ class Codegen:
                 f"internal compiler error: cannot print value of type {value_type}"
             )
 
+    def _emit_call_raw(
+        self, expression: Call, scope: dict[str, VarSlot]
+    ) -> ir.Value:
+        if expression.collection_type is not None:
+            if expression.args:
+                return self._emit_array_literal(expression.args[0], scope)
+            return self._zero_value(self._ir_type(expression.collection_type))
+        if expression.name == "clone":
+            return self._emit_clone(expression, scope)
+        if expression.self_method:
+            if self.current_class_name is None or self.current_this is None:
+                raise RuntimeError(
+                    "internal compiler error: self method call outside a method"
+                )
+            func = self.methods[(self.current_class_name, expression.name)]
+            args = [self.current_this] + self._emit_call_args(
+                expression.args, scope
+            )
+            return self.builder.call(func, args)
+        if expression.constructor_class is not None:
+            return self._emit_constructor(expression, scope)
+        if expression.resolved_function is None:
+            raise RuntimeError(
+                f"internal compiler error: unresolved function '{expression.name}'"
+            )
+        func = self.functions[expression.resolved_function]
+        args = self._emit_call_args(expression.args, scope)
+        return self.builder.call(func, args)
+
+    def _emit_ref_call_value(
+        self, expression: Call | MemberCall, scope: dict[str, VarSlot]
+    ) -> ir.Value:
+        if not isinstance(expression.returned_ref_type, RefType):
+            raise RuntimeError(
+                "internal compiler error: call does not return a reference"
+            )
+        if isinstance(expression, Call):
+            return self._emit_call_raw(expression, scope)
+        return self._emit_member_call_raw(expression, scope)
+
+    def _load_returned_ref_value(
+        self,
+        raw: ir.Value,
+        ref_type: RefType,
+        expression: Expr,
+    ) -> ir.Value:
+        target = ref_type.target
+        if isinstance(target, ArrayType) and target.length is None:
+            raise RuntimeError(
+                "internal compiler error: cannot use unsized returned array "
+                "reference as a value"
+            )
+        return self.builder.load(raw)
+
     def _emit_expr(self, expression: Expr, scope: dict[str, VarSlot]) -> ir.Value:
         expr_type = expression.ty
         if expr_type is None:
@@ -3005,31 +3299,12 @@ class Codegen:
             return self.builder.load(address)
 
         if isinstance(expression, Call):
-            if expression.collection_type is not None:
-                if expression.args:
-                    return self._emit_array_literal(expression.args[0], scope)
-                return self._zero_value(self._ir_type(expression.collection_type))
-            if expression.name == "clone":
-                return self._emit_clone(expression, scope)
-            if expression.self_method:
-                if self.current_class_name is None or self.current_this is None:
-                    raise RuntimeError(
-                        "internal compiler error: self method call outside a method"
-                    )
-                func = self.methods[(self.current_class_name, expression.name)]
-                args = [self.current_this] + self._emit_call_args(
-                    expression.args, scope
+            result = self._emit_call_raw(expression, scope)
+            if isinstance(expression.returned_ref_type, RefType):
+                return self._load_returned_ref_value(
+                    result, expression.returned_ref_type, expression
                 )
-                return self.builder.call(func, args)
-            if expression.constructor_class is not None:
-                return self._emit_constructor(expression, scope)
-            if expression.resolved_function is None:
-                raise RuntimeError(
-                    f"internal compiler error: unresolved function '{expression.name}'"
-                )
-            func = self.functions[expression.resolved_function]
-            args = self._emit_call_args(expression.args, scope)
-            return self.builder.call(func, args)
+            return result
 
         if isinstance(expression, Cast):
             return self._emit_cast(expression, scope)
@@ -3098,12 +3373,19 @@ class Codegen:
             raise RuntimeError("internal compiler error: missing constructor class")
         info = self.classes[expression.constructor_class]
         temp = self.slot_builder.alloca(info.struct_type, name="ctor")
+        self.builder.store(self._zero_value(info.struct_type), temp)
         for index, argument in enumerate(expression.args):
             value = self._emit_expr(argument, scope)
             pointer = self.builder.gep(
                 temp, [ir.Constant(I32, 0), ir.Constant(I32, index)]
             )
             self.builder.store(value, pointer)
+        if info.alive_index is not None:
+            alive_ptr = self.builder.gep(
+                temp,
+                [ir.Constant(I32, 0), ir.Constant(I32, info.alive_index)],
+            )
+            self.builder.store(ir.Constant(I8, 1), alive_ptr)
         return self.builder.load(temp)
 
     def _emit_load_maybe_move(
@@ -3235,6 +3517,16 @@ class Codegen:
         )
 
     def _emit_member_call(
+        self, expression: MemberCall, scope: dict[str, VarSlot]
+    ) -> ir.Value:
+        result = self._emit_member_call_raw(expression, scope)
+        if isinstance(expression.returned_ref_type, RefType):
+            return self._load_returned_ref_value(
+                result, expression.returned_ref_type, expression
+            )
+        return result
+
+    def _emit_member_call_raw(
         self, expression: MemberCall, scope: dict[str, VarSlot]
     ) -> ir.Value:
         if expression.namespace_module is not None:

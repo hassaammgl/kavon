@@ -368,7 +368,7 @@ def test_parses_calls_with_zero_and_many_arguments():
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
-        ("void main() {}", "line 1: expected a type, found 'void'"),
+        ("int f(void x) { return 0; }", "line 1: expected a type, found 'void'"),
         ("int 123() {}", "line 1: expected a name, found '123'"),
         ("int main() {\n    return 1\n}\n", "line 3: expected ';', found '}'"),
         (
@@ -377,8 +377,6 @@ def test_parses_calls_with_zero_and_many_arguments():
         ),
         ("int main() { return 1.; }", "line 1: expected ';', found '.'"),
         ("int main() { return .5; }", "line 1: expected a name, found '.'"),
-        ("class C { int[] x; }", "line 1: expected a name, found '['"),
-        ("int f(Point p) { return 0; }", "line 1: expected a type, found 'Point'"),
         ("class C { x() { } }", "line 1: expected a type, found 'x'"),
         (
             "int main() {\n    for (rw int i = 0 i < 3; i++) { }\n    return 0;\n}\n",

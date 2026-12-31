@@ -1,6 +1,6 @@
 # Kavon
 
-Version 0.15 of a low-level programming language with Rust-like safety,
+Version 0.16 of a low-level programming language with Rust-like safety,
 C++/JavaScript-style syntax, and native code generation through LLVM
 (`llvmlite`).
 
@@ -55,7 +55,7 @@ uv run kavon run basics.kav
 # 40
 ```
 
-## Current language (v0.15)
+## Current language (v0.16)
 
 ### Types
 
@@ -116,7 +116,8 @@ compile-time error.
   moved value`).
 - **`clone(x)`:** explicit copy for strings, arrays, and classes (also allowed
   for Copy values). `clone(u.name)` and `clone(values[i])` copy fields/elements
-  without moving them out.
+  without moving them out. Classes can customize cloning and dropping with
+  `implements Clone` / `implements Drop` (see lifecycle traits below).
 - **Partial moves:** owning class fields and literal-indexed array/list
   elements can be moved out (`string s = u.name;`), zeroing the moved slot;
   dynamic-index/object-property/bare-method-field moves and moving out of
@@ -235,12 +236,125 @@ int main() {
   through a `rw ref` reference to an owning target drops the old target value
   before storing the new one.
 - Passing local references to reference parameters works via auto-borrow
-  (`get(r)`); read-only local references can be reborrowed read-only. Reborrowing
-  a mutable local reference (`ref int r2 = r` where `r: rw ref int`) is rejected
-  conservatively for now. Returning references, lifetime annotations, and
-  references stored in fields/collections are planned for later sub-batches.
+  (`get(r)`). Local references can be reborrowed as child references
+  (`ref int r2 = r;`, `rw ref int w2 = w;`); the child borrow lasts until its
+  scope exits and blocks conflicting writes through its parent while active.
 - Old `&T` / `&rw T` / `&x` / `&rw x` syntax has been removed; use `ref` /
   `rw ref` everywhere.
+
+#### Returned references and lifetimes (v0.16)
+
+```text
+ref int first(ref int[] values) {     // single reference input: lifetime elided
+    return values[0];
+}
+
+ref<a> int pick(ref<a> int a, ref<a> int b) {   // explicit symmetric lifetime
+    if (a > b) { return a; }
+    return b;
+}
+
+rw ref int first_mut(rw ref int[] values) {
+    return values[0];
+}
+
+int main() {
+    rw int[] xs = [4, 9];
+    int v = first(xs);                // returned ref auto-dereferences for reads
+    if (true) {
+        ref int held = first(xs);     // binding extends the borrow of xs
+        if (held != 4) { return 0; }
+    }
+    xs[0] = 10;                       // allowed after held's scope exits
+    if (true) {
+        rw ref int w = first_mut(xs);
+        w = 20;                       // writes through to xs[0]
+    }
+    return pick(xs[0], xs[1]) + v;   // 20 + 4 = 24
+}
+```
+
+- Functions and methods may return `ref T` or `rw ref T`. The returned value is
+  a non-owning reference with no runtime lifetime overhead; reading through it
+  auto-dereferences, while binding it to `ref T r = call(...)` /
+  `rw ref T r = call(...)` extends the borrow over the source argument until the
+  local reference's scope exits. Direct reads (`int v = first(xs);`,
+  `first(xs) + 1`, `box.get().field`) borrow only for that expression, so the
+  source can be mutated afterwards.
+- **Elision:** a function with exactly one reference parameter ties the returned
+  reference to that parameter automatically. A method with no reference
+  parameters ties it to its receiver (`self`); a method with one reference
+  parameter ties it to that parameter. Use an explicit lifetime when there are
+  multiple reference inputs: annotate the matching reference parameters and the
+  return type with the same label, e.g. `ref<a> T pick(ref<a> T a, ref<a> T b)`.
+  Methods can use `ref<self> T` to tie the result to their receiver.
+- **Safety rules:** returning a reference to a local variable, a field/element
+  of a local value, a literal, a temporary, or the result of a read-only place
+  as `rw ref` is a compile error. Returning a reference that does not originate
+  from the declared input lifetime is rejected, and binding a returned reference
+  records the appropriate read-only/mutable borrow on the caller's source place
+  (`cannot change ... while it is borrowed`).
+- Returned references work through branches, loops, method chains, array/list
+  elements, fixed arrays (`ref int[]`), and imported user libraries. References
+  stored in class fields or collections, local lifetime annotations, and
+  explicit lifetime parameters on generic/class definitions remain future work.
+- Method return syntax: a leading `ref`/`rw ref` on a class member is the return
+  type (`ref<self> int get()`), while `rw rw ref<self> int getMut()` declares a
+  `rw` receiver that returns a mutable reference; `rw ro ref<self> int get()`
+  declares a `rw` receiver returning a read-only reference.
+
+#### Lifecycle traits: Copy, Clone, Drop (v0.16)
+
+```text
+import io;
+import string;
+
+class Handle implements Clone, Drop {
+    rw int id;
+    string label;
+
+    Handle clone() {                       // custom Clone hook (read-only, 0 params)
+        return Handle(id + 1, string.concat(label, "*"));
+    }
+
+    rw void drop() {                       // Drop hook (void, 0 params; rw optional)
+        io.print("close", id, label);
+    }
+}
+
+int main() {
+    Handle a = Handle(1, "a");
+    Handle b = clone(a);                   // calls Handle.clone
+    io.print(a.id, b.id, a.label, b.label);
+    return 0;                              // b drops, then a
+}
+```
+
+- Classes can opt into built-in lifecycle traits with
+  `class Name implements Copy, Clone, Drop { ... }` (each trait optional;
+  duplicates and unknown traits are compile errors).
+- **`Copy`** marks an explicitly copyable value class. It is only valid when
+  every field is itself a Copy type (`int`, `int_64`, `float`, `float_64`,
+  `bool`, arrays/copy classes of those); owning fields such as `string`,
+  collections, or custom Drop resources are rejected. `Copy` cannot be combined
+  with `Drop` or a custom `clone` method; copying is a plain value copy.
+- **`Clone`** enables cloning. Without a custom method, `clone(x)` uses the
+  derived structural deep clone (including strings, collections, arrays, and
+  nested classes). Define `X clone()` (no parameters, read-only, returns `X`) to
+  customize it; `clone(x)` dispatches to that method, and nested clones through
+  class fields/arrays/lists/maps also call custom hooks.
+- **`Drop`** makes a class a move-only resource. Automatic cleanup runs exactly
+  once for each live value at scope exit, overwrite/reassignment, loop/branch
+  exit, temporary discard, and collection/array/map element drop. Define
+  `void drop()` or `rw void drop()` (no parameters, returns `void`) to run the
+  hook; the hook runs before the class's owning fields are dropped in field
+  declaration order. Moved-from values are marked dead so their source cleanup
+  does not run the hook again. Calling `.drop()` directly is a compile error.
+- A class implementing `Drop` is not copyable and cannot be cloned unless it
+  also implements `Clone`; use `clone(x)` for an independent copy.
+- `void` functions and methods are supported (including `return;`): use them
+  for hooks and side-effect-only helpers. `void` cannot be used for variables,
+  fields, or parameters.
 
 ### Libraries
 
@@ -419,10 +533,13 @@ int main() {
   bare name. Methods without `rw` are read-only; `rw` methods may modify `rw`
   fields and can only be called on `rw` objects. Field mutation from outside
   requires a `rw` object and a `rw` field: `p.x = 10;`.
-- Classes are local value types: they cannot yet be function/method parameters,
-  return types, fields of other classes, or array elements. Member access is a
-  single level (`p.x`, `p.sum()`).
-- Classes defined inside project libraries are usable inside that library only.
+- Classes can be used as function/method parameters and return types, fields of
+  other classes, and array/list elements (nested member/index chains such as
+  `p.point.x` work). Methods may return references to their fields with
+  `ref<self> T` / mutable method returns (see returned references and lifecycle
+  traits above).
+- Classes defined inside project libraries are usable inside that library only
+  (exported classes are still planned).
 
 ### Arrays
 
@@ -653,15 +770,15 @@ implemented (v0.7); compiler-backed dynamic `list<T>` collections were added in
 v0.8; `map`/`hashmap`, `set`, `stack`, `queue`, and JS-style `object<T>` in
 v0.9; collection class fields, arrays of collections/classes, and chained
 member/index access in v0.10; local references/scoped borrow checking in v0.12;
-partial moves/loop move precision in v0.13; and keyword `ref`/`rw ref` syntax
-with `.kav`-only files in v0.14. Still open: returned references/lifetime
-annotations, custom Copy/Clone/Drop, contracts (`pre`/`post`),
-templates/generics, `optional`/`expected`, `consteval`, exporting classes from
-libraries, JS-style `export`/`from`/`as` imports, maps/sets iteration syntax,
-and a larger standard library. Standalone native executables, the LLVM IR
-optimization pipeline, and the first C++/Rust benchmark suite are implemented;
-further optimizations, cross-compilation/static linking, and memory-heavy
-benchmarks remain open.
+partial moves/loop move precision in v0.13; keyword `ref`/`rw ref` syntax with
+`.kav`-only files in v0.14; and returned references/lifetimes plus custom
+Copy/Clone/Drop lifecycle traits in v0.16. Still open: generic traits/interfaces
+and generics (Pillar 2), contracts (`pre`/`post`), `optional`/`expected`,
+`consteval`, exporting classes from libraries, JS-style `export`/`from`/`as`
+imports, maps/sets iteration syntax, and a larger standard library. Standalone
+native executables, the LLVM IR optimization pipeline, and the first C++/Rust
+benchmark suite are implemented; further optimizations, cross-compilation/static
+linking, and memory-heavy benchmarks remain open.
 
 ## Development
 
@@ -690,7 +807,7 @@ src/kavon/
   (src/mylang/ is a legacy compatibility shim for the old package/CLI name)
 basics.kav              demo of the basics + libraries
 tour.kav                end-to-end tour of current features
-showcase.kav            v0.15-style program using ownership, borrows, classes, collections, chains
+showcase.kav            v0.16-style program using ownership, borrows, classes, collections, chains
 demo/                  working multi-file Library Management CLI using all current features
 example.kav             v0.1-style example
 TODO.md                detailed remaining-work checklist with sub-todos
