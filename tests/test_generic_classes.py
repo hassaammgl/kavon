@@ -178,8 +178,8 @@ def test_generic_class_constructor_with_unresolved_type_parameter_requires_expli
             int x;
         }
         int main() {
-            Hidden<int> h = Hidden(1);
-            return h.x;
+            Hidden(1);
+            return 0;
         }
         """
     )
@@ -189,6 +189,19 @@ def test_generic_class_constructor_with_unresolved_type_parameter_requires_expli
     assert "line 5:" in message
     assert "cannot infer type argument(s) T for generic class 'Hidden'" in message
     assert "defined at line 1" in message
+
+    inferred = dedent(
+        """\
+        class Hidden<T> {
+            int x;
+        }
+        int main() {
+            Hidden<int> h = Hidden(1);
+            return h.x;
+        }
+        """
+    )
+    assert run(inferred) == 1
 
 
 def test_generic_class_inference_conflict_and_diagnostics():

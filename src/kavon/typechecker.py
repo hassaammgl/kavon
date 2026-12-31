@@ -2399,14 +2399,7 @@ class TypeChecker(GenericSupportMixin):
                     statement, return_type, scope
                 )
                 return "return"
-            previous_inference = self._allow_expected_inference
-            self._allow_expected_inference = False
-            try:
-                actual = self._check_expr(
-                    statement.value, scope, expected=return_type
-                )
-            finally:
-                self._allow_expected_inference = previous_inference
+            actual = self._check_expr(statement.value, scope, expected=return_type)
             if actual != return_type:
                 raise CompileError(
                     f"return type mismatch: expected {return_type.value}, "
@@ -4448,6 +4441,59 @@ class TypeChecker(GenericSupportMixin):
             info, pattern, actual, inferred, arg_index, line
         )
 
+    def _infer_generic_call_types(
+        self,
+        info: GenericFunctionInfo | GenericClassInfo,
+        args: Sequence[Expr],
+        patterns: Sequence[LangType],
+        return_type: LangType,
+        scope: dict[str, Symbol],
+        expected: LangType | None,
+        line: int,
+    ) -> dict[str, LangType]:
+        def run(use_expected: bool) -> dict[str, LangType]:
+            inferred: dict[str, LangType] = {}
+            if (
+                use_expected
+                and self._allow_expected_inference
+                and expected is not None
+                and not isinstance(expected, RefType)
+            ):
+                self._unify_generic_pattern(
+                    info, return_type, expected, inferred, 0, line
+                )
+            for index, (arg, pattern) in enumerate(
+                zip(args, patterns), start=1
+            ):
+                hint = None
+                if inferred:
+                    candidate = substitute_type(pattern, inferred)
+                    if not self._type_contains_param(
+                        candidate, info.type_params
+                    ):
+                        hint = candidate
+                self._infer_generic_argument(
+                    info,
+                    pattern,
+                    arg,
+                    scope,
+                    inferred,
+                    index,
+                    line,
+                    expected_hint=hint,
+                )
+            return inferred
+        if (
+            self._allow_expected_inference
+            and expected is not None
+            and not isinstance(expected, RefType)
+        ):
+            try:
+                return run(True)
+            except CompileError:
+                return run(False)
+        return run(False)
+
     def _check_generic_call(
         self,
         expression: Call | MemberCall,
@@ -4493,35 +4539,15 @@ class TypeChecker(GenericSupportMixin):
                     )
                 concrete_types.append(canonical)
         else:
-            inferred: dict[str, LangType] = {}
-            if (
-                self._allow_expected_inference
-                and expected is not None
-                and not isinstance(expected, RefType)
-            ):
-                self._unify_generic_pattern(
-                    info, info.return_type, expected, inferred, 0, line
-                )
-            for index, (arg, pattern) in enumerate(
-                zip(expression.args, info.param_types), start=1
-            ):
-                hint = None
-                if inferred:
-                    candidate = substitute_type(pattern, inferred)
-                    if not self._type_contains_param(
-                        candidate, info.type_params
-                    ):
-                        hint = candidate
-                self._infer_generic_argument(
-                    info,
-                    pattern,
-                    arg,
-                    scope,
-                    inferred,
-                    index,
-                    line,
-                    expected_hint=hint,
-                )
+            inferred = self._infer_generic_call_types(
+                info,
+                expression.args,
+                info.param_types,
+                info.return_type,
+                scope,
+                expected,
+                line,
+            )
             missing = [
                 name for name in info.type_params if name not in inferred
             ]
@@ -5175,6 +5201,22 @@ class TypeChecker(GenericSupportMixin):
             missing = [
                 name for name in info.type_params if name not in inferred
             ]
+            if (
+                missing
+                and self._allow_expected_inference
+                and isinstance(expected, ClassType)
+                and expected.type_args
+            ):
+                pattern = ClassType(
+                    info.name,
+                    tuple(ClassType(name) for name in info.type_params),
+                )
+                self._unify_generic_pattern(
+                    info, pattern, expected, inferred, 0, line
+                )
+                missing = [
+                    name for name in info.type_params if name not in inferred
+                ]
             if missing:
                 joined = ", ".join(missing)
                 raise CompileError(

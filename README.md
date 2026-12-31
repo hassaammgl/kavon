@@ -1,6 +1,6 @@
 # Kavon
 
-Version 0.19 of a low-level programming language with Rust-like safety,
+Version 0.19.1 of a low-level programming language with Rust-like safety,
 C++/JavaScript-style syntax, and native code generation through LLVM
 (`llvmlite`).
 
@@ -487,7 +487,7 @@ int printShow<T>(ref T value) where T: Show { return value.show(); }
   instantiation with generic definition + call-site lines.
 - Generic methods work on generic and non-generic classes:
   `U convert<U>(U extra)` / explicit `obj.convert<int>(...)` / inferred
-  `obj.convert(...)`, expected assignment-context inference where unambiguous,
+  `obj.convert(...)`, expected assignment/return/constructor-context inference where unambiguous (cast context excluded),
   self-calls, recursion, constraints, deduplicated specialized LLVM methods,
   and cross-module library-internal classes. Method type parameters cannot
   shadow class type parameters; cyclic generic method instantiations are

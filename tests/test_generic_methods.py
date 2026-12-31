@@ -108,7 +108,7 @@ def test_generic_method_constraints_and_missing_body_capability():
     with pytest.raises(CompileError) as info:
         check_source(
             'class Math { int base; T addOne<T>(T x) where T: Numeric { return x + 1; } }\n'
-            'int main() { Math m = Math(0); return m.addOne("x"); }\n'
+            'int main() { Math m = Math(0); m.addOne<string>("x"); return 0; }\n'
         )
     message = str(info.value)
     assert "type 'string' does not satisfy constraint 'T: Numeric'" in message
@@ -142,7 +142,7 @@ def test_generic_method_shadowing_and_diagnostics():
     with pytest.raises(CompileError) as info:
         check_source(
             "class C { int x; U make<U>() { return 0; } }\n"
-            "int main() { C c = C(1); return c.make(); }\n"
+            "int main() { C c = C(1); c.make(); return 0; }\n"
         )
     message = str(info.value)
     assert "cannot infer type argument(s) U for generic method 'make'" in message

@@ -390,7 +390,8 @@ def test_generic_diagnostics_include_definition_and_call_sites():
             return 0;
         }
         int main() {
-            return make();
+            make();
+            return 0;
         }
         """
     )
@@ -453,3 +454,21 @@ def test_generic_cyclic_instantiation_is_rejected_but_recursion_is_allowed():
     assert "grow<int>" in message
     assert "grow<list<int>>" in message
     assert "defined at line 1" in message
+
+
+def test_generic_function_expected_context_inference_in_return_and_assignment():
+    source = dedent(
+        """\
+        T make<T>(T fallback) {
+            return fallback;
+        }
+        int_64 produce() {
+            return make(5);
+        }
+        int main() {
+            int_64 x = make(7);
+            return int(x) + int(produce());
+        }
+        """
+    )
+    assert run(source) == 12

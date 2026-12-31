@@ -591,40 +591,15 @@ class GenericSupportMixin:
                     )
                 concrete_types.append(canonical)
         else:
-            inferred: dict[str, LangType] = {}
-            if (
-                self._allow_expected_inference
-                and expected is not None
-                and not isinstance(expected, RefType)
-            ):
-                self._unify_generic_pattern(
-                    info,
-                    info.declaration.return_type,
-                    expected,
-                    inferred,
-                    0,
-                    line,
-                )
-            for index, (arg, param) in enumerate(
-                zip(expression.args, info.declaration.params), start=1
-            ):
-                hint = None
-                if inferred:
-                    candidate = substitute_type(param.var_type, inferred)
-                    if not self._type_contains_param(
-                        candidate, info.type_params
-                    ):
-                        hint = candidate
-                self._infer_generic_argument(
-                    info,
-                    param.var_type,
-                    arg,
-                    scope,
-                    inferred,
-                    index,
-                    line,
-                    expected_hint=hint,
-                )
+            inferred = self._infer_generic_call_types(
+                info,
+                expression.args,
+                [param.var_type for param in info.declaration.params],
+                info.declaration.return_type,
+                scope,
+                expected,
+                line,
+            )
             missing = [
                 name for name in info.type_params if name not in inferred
             ]

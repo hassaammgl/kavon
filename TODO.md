@@ -1,6 +1,6 @@
 # TODO — Remaining Work
 
-> Status: **Kavon v0.19.0** — 713 tests passing. Plan and approved decisions live in
+> Status: **Kavon v0.19.1** — 714 tests passing. Plan and approved decisions live in
 > [`PLAN.md`](PLAN.md); benchmark details live in [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md).
 >
 > Legend: `[ ]` pending, `[~]` partially done, `[x]` done, **Decision** = ask the user and get
@@ -94,9 +94,9 @@
 - [x] **Tests/docs:** added `tests/test_interfaces_constraints.py` (11 tests) covering parser, structural interface errors, static dispatch, all built-in capabilities/capability violations, printable/drop resources, symbolic body errors, user interface constraints, generic class constraints/interfaces per instantiation, unknown capability/param, nested constrained ownership; docs updated.
 
 #### Pillar 2D — Generic methods, inference edge cases, and instantiation hardening (completed v0.19)
-- [x] **Generic methods:** `U convert<U>(U extra)` on generic and non-generic classes with optional `where` clauses; explicit `obj.convert<int>(...)`, inferred calls, expected assignment-context inference, generic class + method type parameters, self-calls, normal recursion, constraints, cross-module library-internal classes; method type params shadowing class params rejected; cyclic/growing generic method instantiations rejected with chain diagnostics.
-- [x] **Inference and diagnostics hardening:** expected-context inference for generic functions and methods including literal adoption; nested generic call inference; explicit args override inference; clear cannot-infer diagnostics; deterministic dedup across functions/classes/methods and modules; method/class/function instantiation caches and definition + call/use diagnostics.
-- [x] **Tests/docs:** added `tests/test_generic_methods.py` (10 tests) covering parser, explicit/inferred/expected-context calls, self-calls/recursion, generic classes, constraints/body capability errors, shadowing/diagnostics, cycles, LLVM dedup, library classes, ownership/lifecycle interaction; docs updated.
+- [x] **Generic methods:** `U convert<U>(U extra)` on generic and non-generic classes with optional `where` clauses; explicit `obj.convert<int>(...)`, inferred calls, expected assignment/return/constructor-context inference (with cast context excluded), generic class + method type parameters, self-calls, normal recursion, constraints, cross-module library-internal classes; method type params shadowing class params rejected; cyclic/growing generic method instantiations rejected with chain diagnostics.
+- [x] **Inference and diagnostics hardening:** expected-context inference for generic functions/methods/classes in assignment, return, and constructor contexts (fallback to argument inference on conflict; cast target excluded) including literal adoption; nested generic call inference; explicit args override inference; clear cannot-infer diagnostics; deterministic dedup across functions/classes/methods and modules; method/class/function instantiation caches and definition + call/use diagnostics.
+- [x] **Tests/docs:** added `tests/test_generic_methods.py` (10 tests) and return/assignment/constructor expected-inference cases in `tests/test_generics.py`/`tests/test_generic_classes.py` covering parser, explicit/inferred/expected-context calls, self-calls/recursion, generic classes, constraints/body capability errors, shadowing/diagnostics, cycles, LLVM dedup, library classes, ownership/lifecycle interaction; docs updated.
 
 #### Pillar 2E — Migrate standard library/collections to generics (completed v0.19)
 - [x] **Generics-based stdlib/collections:** added `src/kavon/stdlib/collections.kav` (loaded as built-in `import collections;`) with pure-Kavon generic helpers over runtime collections: `firstOr`, `indexOf`, `contains`, `sumWith`, `maxValue`, `reverse`, `mapContains`, `mapGetOr`, `stackPeekOr`, `queuePeekOr`, using `Clone`/`Equatable`/`Ordered`/`Numeric`/`Copy` constraints; existing collection APIs/tests preserved.
@@ -303,20 +303,20 @@
 - [ ] Error messages for dangling returns, use after borrow, conflicting borrows through branches.
 - [ ] Tests for valid/invalid lifetimes, loop borrows, conditional borrows, references in classes/arrays.
 
-### 4.2 Partial moves and ownership precision
+### 4.2 Partial moves and ownership precision (completed v0.13/v0.16, Pillar 1B)
 
-- [ ] Decide whether partial moves out of class fields / array elements should be allowed.
-- [ ] If yes: track per-field/per-element moved state, drops of partially moved aggregates, clone/drop of remaining fields.
-- [ ] If no: document clone-only rule clearly.
-- [ ] Refine loop move analysis: currently an outer value moved inside a loop is treated as moved after the loop even if reinitialized each iteration; track net effects precisely.
-- [ ] Handle conditional moves in loops/break/continue with path-sensitive merge.
+- [x] Partial moves out of class fields and literal-indexed array/list elements allowed; dynamic indices/object properties/bare fields stay clone-only and are documented.
+- [x] Per-field/element moved-path tracking, path-aware drops/overwrites/reinit, ancestor/partial-use diagnostics (tested in `tests/test_partial_moves.py`).
+- [x] Clone-only rules documented in README (`cannot move out of ...; use clone(...)`).
+- [x] Path-sensitive loop/`for`-step/`break`/`continue` move analysis with loop exit frames implemented (v0.13).
+- [x] Conditional moves and reinitialization merged across branches/loops.
 
-### 4.3 User-defined Copy/Clone/Drop
+### 4.3 User-defined Copy/Clone/Drop (completed v0.16/v0.19, Pillar 1D + 2C)
 
-- [ ] Decide trait/interface syntax for `Copy`, `Clone`, `Drop`.
-- [ ] Auto-derive rules for classes/arrays; allow custom `clone()`/drop behavior with safety restrictions.
-- [ ] Reserve/release `clone` method naming policy (currently builtin `clone(x)` only).
-- [ ] Tests for custom resources, double-free prevention, panic-free drop behavior.
+- [x] Trait syntax decided and implemented: built-in lifecycle markers via `class X implements Copy, Clone, Drop` plus user `interface` declarations for method capabilities (`where T: ...` in 2C).
+- [x] Copy validation is explicit/all-Copy fields only; Clone derives structural deep clone or dispatches custom `clone()`; Drop makes move-only resources with once-only `drop()` hooks, drop-order, and clone/drop safety rules.
+- [x] Custom `clone()`/`drop()` hooks reserved and validated; direct `.drop()` calls rejected; `Drop` requires `Clone` for cloning.
+- [x] Tests for custom resources, moves/returns/params/overwrites/scopes, nested/collection elements, double-free prevention, LLVM IR, and native `MALLOC_CHECK_=3` cleanup (`tests/test_lifecycle_traits.py`).
 
 ### 4.4 Borrowing polish
 
@@ -379,12 +379,12 @@ namespace imports stay supported for backward compatibility.
 > reusable collections/algorithms on top instead of hand-writing dozens of
 > specialized container types.
 
-- [ ] **Language-level generics for user-defined collections:** generic classes/functions/constraints (see §3), monomorphized specialized code, ownership/Copy/move/borrow/clone/drop rules instantiated per concrete type. Unlocks user-defined and stdlib collections without compiler-backed special cases.
+- [x] **Language-level generics for user-defined collections (completed v0.19, Pillar 2A–2E):** generic classes/functions/methods/constraints, monomorphized specialized code, ownership/Copy/move/borrow/clone/drop per instantiation, interfaces; unlocks user-defined collections without compiler-backed special cases.
 - [ ] **Missing container types (after generics groundwork):** linked list, deque (double-ended queue), priority queue / binary heap, tree containers (e.g. BST/AVL/red-black or a general tree/map/set implementation) with ownership/drop/clone and bounds/empty errors.
 - [ ] **Map and set iteration support:** `foreach`/iteration syntax or iterator protocol over maps (keys/values/entries in deterministic or documented order), sets, lists, stacks/queues, with mutation/borrow rules defined.
 - [ ] **Collection iterators and standard algorithms:** generic `find`, `filter`, `map`, `reduce`/fold, `sort` (and stable sort policy), `contains`, `reverse`, `slice`/`take`, etc., ownership-aware (borrow vs move elements), generic constraints where required, tested on primitives/strings/classes/nested collections.
-- [ ] **Generic stdlib migration:** use generics to express collections/algorithms cleanly once language-level generics exist; keep compiler intrinsics only for true runtime primitives; update docs/benchmarks.
-- [ ] Tests for generic instantiation/constraints, each new container (push/pop/peek/remove/clear/clone/drop/empty errors), iterator invalidation/borrow rules, algorithm correctness/ownership, and deterministic map/set iteration semantics.
+- [~] **Generic stdlib migration:** pure-Kavon generic `collections` library added in v0.19 (list/map/stack/queue helpers with constraints); built-in collection storage/allocation/hash/copy remains documented runtime intrinsics until Pillar 3/5 allocator and iterator work; further algorithms/benchmarks remain Pillar 3/6.
+- [~] Generic instantiation/constraint tests complete (`tests/test_generics*.py`, `tests/test_interfaces_constraints.py`, `tests/test_generic_methods.py`, `tests/test_stdlib_generics.py`); new-container/iterator/map-set iteration tests remain Pillar 3.
 
 ### 5.3 Inheritance, polymorphism, and encapsulation (planned, user-approved direction)
 
@@ -396,7 +396,7 @@ namespace imports stay supported for backward compatibility.
 - [ ] **Single inheritance:** `class Dog extends Animal { ... }`; base fields/methods inherited; base subobject layout; `super(...)` initialization rule for constructors (decide interaction with current automatic field-order constructor); drop derived then base fields; `final class` / `final` method restrictions.
 - [ ] **No implicit object slicing:** derived value cannot be implicitly assigned/passed as base value; polymorphic use via `&Base` / `&rw Base` references only. Define `clone`, borrow, and collection element behavior.
 - [ ] **Runtime polymorphism (C++-style):** `virtual` methods, `override` checking, `final`, `abstract class` and `abstract` methods (no direct instantiation); vtable/fat-pointer dynamic dispatch on base references in LLVM; derived-to-base `&` cast allowed with borrow rules; tests for dispatch, abstract errors, missing override, final override rejection, ownership/drop.
-- [ ] **Compile-time polymorphism (future generics/interfaces):** generic functions/classes with constraints/`interface`-like capabilities for zero-cost static dispatch; decide trait/interface syntax and whether interfaces provide multiple capability inheritance; integrate with planned generics (§3).
+- [~] **Compile-time polymorphism (generics/interfaces v0.19):** generic functions/classes/methods with `where` constraints and structural `interface` capabilities dispatch statically with no vtable; interface-to-interface/multiple capability inheritance remains undecided for future.
 - [ ] **Tests/docs/examples:** encapsulation access matrix (method/field/subclass/outside), inheritance constructors/super/drop/clone, virtual dispatch through references, abstract/final/override diagnostics, no slicing errors, collection/ownership interactions; update `PLAN.md`, README, tour/showcase.
 
 ### 5.4 Type system and syntax expansion (planned, user-requested)
@@ -410,11 +410,11 @@ namespace imports stay supported for backward compatibility.
 - [ ] **Sized/signed/unsigned numeric types:** `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `f32`, `f64`, `usize`/`isize`, optional `byte`/`char`; keep `int`/`int_64`/`float`/`float_64` as compatible aliases; explicit casts between all numeric types with overflow/range errors; arithmetic/division/comparison/literal typing rules per signedness/width.
 - [ ] **Literals:** hex `0xFF`, binary `0b1010_0101`, octal `0o755`, underscore separators, optional sized suffixes (`10u32`, `5i64`); tests for overflow/range diagnostics.
 - [ ] **Bitwise/integer operators:** `&`, `|`, `^`, `~`, `<<`, `>>` with defined precedence (C++/JS familiar), shifts/masks on sized types; decide and document overflow policy (wrap vs trap vs explicit `wrapping`/`checked` ops) and tests.
-- [ ] **`void` functions/methods:** allow side-effect functions with no return value; `return;` or implicit end; typechecker/codegen/tests.
+- [x] **`void` functions/methods (v0.16):** side-effect functions/methods with `return;` or implicit end; typechecker/codegen/tests updated (implicit void return now drops owning params safely).
 - [ ] **Pointers, slices, raw memory:** `ptr<T>`/`*T`, `null`, pointer arithmetic/casts, `slice<T>`/fat views, `unsafe`/trusted blocks, `memcpy`/`memset`/alloc/free helpers; integrate with existing `&T`/`&rw T` safe borrows and arrays (`&int[]`); clear unsafe boundary docs/tests.
 - [ ] **Structs, unions, enums:** plain `struct` data layout, `union`/packed/aligned layout controls, C-style `enum` with explicit values; if tagged unions are added, access/inspection uses `switch`/`case` (no `match`), with exhaustiveness/duplicate-case diagnostics as applicable; ownership/drop/clone and diagnostics.
 - [ ] **C++/JS-style `switch`/`case` (approved; no `match`):** syntax `switch (expr) { case 1: ... break; case 2: case 3: ... break; default: ... }`; decide and document fallthrough/`break` rules (likely C++/JS-style explicit `break`), duplicate/default diagnostics, allowed switch types (integral/enum/string/bool as approved), nesting/loops/`break` interaction, `return` inside cases, and tests for success/failure/line-numbered diagnostics. Do not add pattern matching or a `match` keyword.
-- [ ] **Generics, traits/interfaces, constraints:** cross-reference §3; generic functions/classes, `interface`/trait capabilities (`Copy`, `Clone`, `Drop`, `Comparable`, `Iterator`, `Printable`), `where` constraints, type inference/monomorphization, zero runtime dispatch.
+- [~] **Generics, traits/interfaces, constraints (v0.17–v0.19):** generic functions/classes/methods, `interface`/lifecycle traits, `where` constraints, return/assignment/constructor inference, monomorphization, zero runtime dispatch done; `Iterator` trait/associated capabilities and const generics remain future (§5.4/§11.6).
 - [ ] **Optionals/errors and type aliases:** cross-reference §2 (`optional<T>`, `expected<T,E>`, propagation); `type Alias = ExistingType;` and function types `fn(int, int) -> int`; inference for obvious locals (`let x = 10;`, explicit types always valid).
 - [ ] **Compile-time/type primitives:** `sizeof(T)`, `alignof(T)`, `offsetof(Struct, field)`, `static_assert(cond, "msg")`, const generic parameters where approved; integrate with `const`/future `consteval`.
 - [ ] **FFI/system type mapping:** cross-reference §9.0; C ABI aliases (`c_int`, `c_char`, `size_t`), `extern "C"` typed declarations, `unsafe` blocks around FFI/asm/syscalls, optional `atomic<T>`/volatile later.
