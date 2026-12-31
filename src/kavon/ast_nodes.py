@@ -89,6 +89,7 @@ class Call:
     args: list[Expr]
     line: int
     ty: LangType | None = _annotation()
+    type_args: list[LangType] = field(default_factory=list, compare=False)
     returned_ref_type: LangType | None = field(
         default=None, init=False, compare=False, repr=False
     )
@@ -146,6 +147,7 @@ class MemberCall:
     args: list[Expr]
     line: int
     ty: LangType | None = _annotation()
+    type_args: list[LangType] = field(default_factory=list, compare=False)
     returned_ref_type: LangType | None = field(
         default=None, init=False, compare=False, repr=False
     )
@@ -381,6 +383,7 @@ class ClassDecl:
     methods: list[MethodDecl]
     line: int
     traits: tuple[str, ...] = ()
+    type_params: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -390,6 +393,7 @@ class Function:
     params: list[Param]
     body: list[Stmt]
     line: int
+    type_params: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -399,6 +403,30 @@ class Import:
 
 
 TopLevel: TypeAlias = Function | ConstDecl | ClassDecl | Import
+
+
+@dataclass(slots=True)
+class GenericInstance:
+    """A monomorphized generic function produced by the type checker."""
+
+    module_key: str
+    source_name: str
+    codegen_name: str
+    concrete_types: tuple[LangType, ...]
+    function: Function
+    definition_line: int
+
+
+@dataclass(slots=True)
+class GenericClassInstance:
+    """A monomorphized generic class produced by the type checker."""
+
+    module_key: str
+    source_name: str
+    codegen_name: str
+    concrete_types: tuple[LangType, ...]
+    declaration: ClassDecl
+    definition_line: int
 
 
 @dataclass(slots=True)

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from .ast_nodes import Import, Program
+from .ast_nodes import GenericClassInstance, GenericInstance, Import, Program
 from .errors import CompileError
 from .lexer import tokenize
 from .parser import parse
@@ -25,6 +25,8 @@ class Compilation:
     root: ModuleUnit
     modules: dict[str, ModuleUnit]
     order: list[str]  # user modules in dependency order
+    generic_instances: list[GenericInstance] = field(default_factory=list)
+    generic_class_instances: list[GenericClassInstance] = field(default_factory=list)
 
 
 def _import_names(program: Program) -> tuple[str, ...]:

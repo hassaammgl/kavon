@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import math
 from dataclasses import dataclass, field, replace
 from typing import Sequence
@@ -25,6 +26,8 @@ from .ast_nodes import (
     FloatLiteral,
     For,
     Function,
+    GenericClassInstance,
+    GenericInstance,
     If,
     Import,
     IncDec,
@@ -66,9 +69,12 @@ from .typesys import (
     SetType,
     StackType,
     Type,
+    generic_class_codegen_name,
+    generic_function_codegen_name,
     round_float,
     wrap_int,
 )
+from .generics import substitute_ast, substitute_type
 
 ConstValue = int | float | bool | str
 Termination = str | None
@@ -119,6 +125,51 @@ class FunctionSignature:
     ref_return: RefReturnInfo | None = None
 
 
+@dataclass(slots=True)
+class GenericFunctionInfo:
+    module_key: str
+    name: str
+    declaration: Function
+    type_params: tuple[str, ...]
+    return_type: LangType
+    param_types: tuple[LangType, ...]
+    line: int
+    file: str | None
+    kind: str = "function"
+    item_index: int = -1
+    global_scope: dict[str, Symbol] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class GenericClassInfo:
+    module_key: str
+    name: str
+    canonical_base: str
+    declaration: ClassDecl
+    type_params: tuple[str, ...]
+    line: int
+    file: str | None
+    kind: str = "class"
+    item_index: int = -1
+    global_scope: dict[str, Symbol] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class SpecializedClass:
+    codegen_name: str
+    concrete_types: tuple[LangType, ...]
+    class_info: ClassInfo
+
+
+@dataclass(frozen=True, slots=True)
+class SpecializedGeneric:
+    codegen_name: str
+    concrete_types: tuple[LangType, ...]
+    return_type: LangType
+    param_types: tuple[LangType, ...]
+    ref_return: RefReturnInfo | None
+
+
 @dataclass(frozen=True, slots=True)
 class FieldInfo:
     name: str
@@ -147,6 +198,8 @@ class ClassInfo:
     has_custom_clone: bool = False
     has_custom_drop: bool = False
     line: int = 0
+    type_args: tuple[LangType, ...] = ()
+    display_name: str | None = None
 
 
 INPUT_RETURN_TYPES = {
@@ -182,6 +235,30 @@ class TypeChecker:
         self._current_file: str | None = None
         self._imported_names: set[str] = set()
         self._functions: dict[str, FunctionSignature] = {}
+        self._generics: dict[str, GenericFunctionInfo] = {}
+        self._generic_classes: dict[str, GenericClassInfo] = {}
+        self._module_generics: dict[str, dict[str, GenericFunctionInfo]] = {}
+        self._module_generic_classes: dict[str, dict[str, GenericClassInfo]] = {}
+        self._all_generic_classes: dict[str, GenericClassInfo] = {}
+        self._module_classes: dict[str, dict[str, ClassInfo]] = {}
+        self._module_imports: dict[str, set[str]] = {}
+        self._current_global_scope: dict[str, Symbol] = {}
+        self._generic_cache: dict[
+            tuple[str, str, tuple[LangType, ...]], SpecializedGeneric
+        ] = {}
+        self._generic_stack: list[
+            tuple[tuple[str, str, tuple[LangType, ...]], str]
+        ] = []
+        self._generic_class_cache: dict[
+            tuple[str, str, tuple[LangType, ...]], SpecializedClass
+        ] = {}
+        self._generic_class_stack: list[
+            tuple[tuple[str, str, tuple[LangType, ...]], str]
+        ] = []
+        self._pending_generic_class_checks: list[
+            tuple[GenericClassInfo, SpecializedClass, ClassDecl, int]
+        ] = []
+        self._defer_generic_class_bodies = False
         self._classes: dict[str, ClassInfo] = {}  # bare name -> canonical info
         self._current_class: ClassInfo | None = None
         self._current_method: MethodInfo | None = None
@@ -234,6 +311,28 @@ class TypeChecker:
     def _hashable_name(self, kind: str) -> str:
         return f"{kind} element type must be string, int, int_64, or bool"
 
+    @staticmethod
+    def _class_label(info: ClassInfo) -> str:
+        return info.display_name or info.name
+
+    @staticmethod
+    def _class_type(info: ClassInfo) -> ClassType:
+        return ClassType(info.name, info.type_args)
+
+    def _find_generic_class_info(
+        self, name: str, line: int
+    ) -> GenericClassInfo:
+        info = self._generic_classes.get(name)
+        if info is None:
+            info = self._all_generic_classes.get(name)
+        if info is not None:
+            return info
+        if name in self._classes or name in self._all_classes:
+            raise CompileError(
+                f"class '{name}' is not generic", line=line
+            )
+        raise CompileError(f"unknown type '{name}'", line=line)
+
     def _canonicalize_type(self, var_type: LangType, line: int) -> LangType:
         if isinstance(var_type, RefType):
             return RefType(
@@ -276,14 +375,169 @@ class TypeChecker:
                 self._canonicalize_type(var_type.element, line), var_type.length
             )
         if isinstance(var_type, ClassType):
+            if var_type.type_args:
+                if (
+                    var_type.name in self._all_classes
+                    and "$g$" in var_type.name
+                ):
+                    return var_type
+                info_generic = self._find_generic_class_info(
+                    var_type.name, line
+                )
+                args = tuple(
+                    self._canonicalize_type(arg, line)
+                    for arg in var_type.type_args
+                )
+                if len(args) != len(info_generic.type_params):
+                    raise CompileError(
+                        f"generic class '{info_generic.name}' expects "
+                        f"{len(info_generic.type_params)} type argument(s), "
+                        f"found {len(args)} (defined at line "
+                        f"{info_generic.line})",
+                        line=line,
+                    )
+                spec = self._instantiate_generic_class(
+                    info_generic, args, line
+                )
+                return ClassType(spec.codegen_name, spec.concrete_types)
             info = self._classes.get(var_type.name)
-            if info is None:
-                raise CompileError(f"unknown type '{var_type.name}'", line=line)
-            return ClassType(info.name)
+            if info is not None:
+                return self._class_type(info)
+            if var_type.name in self._all_classes:
+                info = self._all_classes[var_type.name]
+                return self._class_type(info)
+            if (
+                var_type.name in self._generic_classes
+                or var_type.name in self._all_generic_classes
+            ):
+                info_generic = (
+                    self._generic_classes.get(var_type.name)
+                    or self._all_generic_classes[var_type.name]
+                )
+                raise CompileError(
+                    f"generic class '{info_generic.name}' requires type "
+                    f"arguments (defined at line {info_generic.line})",
+                    line=line,
+                )
+            raise CompileError(f"unknown type '{var_type.name}'", line=line)
         return var_type
 
     def _canonicalize_param_type(self, var_type: LangType, line: int) -> LangType:
         resolved = self._canonicalize_type(var_type, line)
+        if isinstance(resolved, ArrayType) and resolved.length is None:
+            raise CompileError(
+                "fixed-array parameters must use a reference type such as "
+                "ref int[]; fixed-array values are not supported by value",
+                line=line,
+            )
+        return resolved
+
+    @staticmethod
+    def _type_contains_param(var_type: LangType, type_params: Sequence[str]) -> bool:
+        if isinstance(var_type, ClassType):
+            return var_type.name in type_params
+        if isinstance(var_type, RefType):
+            return TypeChecker._type_contains_param(var_type.target, type_params)
+        if isinstance(var_type, ArrayType):
+            return TypeChecker._type_contains_param(var_type.element, type_params)
+        if isinstance(var_type, (ListType, SetType, StackType, QueueType, ObjectType)):
+            return TypeChecker._type_contains_param(var_type.element, type_params)
+        if isinstance(var_type, MapType):
+            return TypeChecker._type_contains_param(
+                var_type.key, type_params
+            ) or TypeChecker._type_contains_param(var_type.value_type, type_params)
+        return False
+
+    def _canonicalize_generic_type(
+        self, var_type: LangType, line: int, type_params: Sequence[str]
+    ) -> LangType:
+        if isinstance(var_type, ClassType):
+            if var_type.name in type_params:
+                if var_type.type_args:
+                    raise CompileError(
+                        f"type parameter '{var_type.name}' cannot take type "
+                        "arguments",
+                        line=line,
+                    )
+                return var_type
+            if var_type.type_args:
+                args = tuple(
+                    self._canonicalize_generic_type(arg, line, type_params)
+                    for arg in var_type.type_args
+                )
+                info = self._find_generic_class_info(var_type.name, line)
+                if len(args) != len(info.type_params):
+                    raise CompileError(
+                        f"generic class '{info.name}' expects "
+                        f"{len(info.type_params)} type argument(s), found "
+                        f"{len(args)} (defined at line {info.line})",
+                        line=line,
+                    )
+                return ClassType(info.name, args)
+            return self._canonicalize_type(var_type, line)
+        if isinstance(var_type, RefType):
+            return RefType(
+                self._canonicalize_generic_type(var_type.target, line, type_params),
+                var_type.mutable,
+                var_type.auto,
+                var_type.lifetime,
+            )
+        if isinstance(var_type, ArrayType):
+            return ArrayType(
+                self._canonicalize_generic_type(var_type.element, line, type_params),
+                var_type.length,
+            )
+        if isinstance(var_type, ListType):
+            return ListType(
+                self._canonicalize_generic_type(var_type.element, line, type_params)
+            )
+        if isinstance(var_type, MapType):
+            key = self._canonicalize_generic_type(var_type.key, line, type_params)
+            if (
+                not self._type_contains_param(key, type_params)
+                and not self._is_hashable_key_type(key)
+            ):
+                raise CompileError(
+                    "map key type must be string, int, int_64, or bool, "
+                    f"found {key.value}",
+                    line=line,
+                )
+            value = self._canonicalize_generic_type(
+                var_type.value_type, line, type_params
+            )
+            return MapType(key, value)
+        if isinstance(var_type, SetType):
+            element = self._canonicalize_generic_type(
+                var_type.element, line, type_params
+            )
+            if (
+                not self._type_contains_param(element, type_params)
+                and not self._is_hashable_key_type(element)
+            ):
+                raise CompileError(
+                    "set element type must be string, int, int_64, or bool, "
+                    f"found {element.value}",
+                    line=line,
+                )
+            return SetType(element)
+        if isinstance(var_type, StackType):
+            return StackType(
+                self._canonicalize_generic_type(var_type.element, line, type_params)
+            )
+        if isinstance(var_type, QueueType):
+            return QueueType(
+                self._canonicalize_generic_type(var_type.element, line, type_params)
+            )
+        if isinstance(var_type, ObjectType):
+            return ObjectType(
+                self._canonicalize_generic_type(var_type.value_type, line, type_params)
+            )
+        return var_type
+
+    def _canonicalize_generic_param_type(
+        self, var_type: LangType, line: int, type_params: Sequence[str]
+    ) -> LangType:
+        resolved = self._canonicalize_generic_type(var_type, line, type_params)
         if isinstance(resolved, ArrayType) and resolved.length is None:
             raise CompileError(
                 "fixed-array parameters must use a reference type such as "
@@ -987,7 +1241,7 @@ class TypeChecker:
                 if not field.mutable:
                     raise CompileError(
                         f"field '{expression.member}' of class "
-                        f"'{class_info.name}' is read-only; declare it with 'rw'",
+                        f"'{self._class_label(class_info)}' is read-only; declare it with 'rw'",
                         line=line,
                     )
                 return
@@ -1105,47 +1359,49 @@ class TypeChecker:
             raise CompileError(f"'{name}' is an imported library name", line=line)
 
     def _validate_class_lifecycle(self, info: ClassInfo) -> None:
+        label = self._class_label(info)
+        class_type = self._class_type(info)
         for method in info.methods.values():
             if method.name == "clone":
                 if "Clone" not in info.traits:
                     raise CompileError(
-                        f"method 'clone' of class '{info.name}' requires "
-                        f"'class {info.name} implements Clone'",
+                        f"method 'clone' of class '{label}' requires "
+                        f"'class {label} implements Clone'",
                         line=method.line,
                     )
                 if method.param_types:
                     raise CompileError(
-                        f"clone method of class '{info.name}' must not take "
+                        f"clone method of class '{label}' must not take "
                         "parameters",
                         line=method.line,
                     )
                 if method.is_rw:
                     raise CompileError(
-                        f"clone method of class '{info.name}' must be read-only",
+                        f"clone method of class '{label}' must be read-only",
                         line=method.line,
                     )
-                if method.return_type != ClassType(info.name):
+                if method.return_type != class_type:
                     raise CompileError(
-                        f"clone method of class '{info.name}' must return "
-                        f"{info.name}, found {method.return_type.value}",
+                        f"clone method of class '{label}' must return "
+                        f"{class_type.value}, found {method.return_type.value}",
                         line=method.line,
                     )
             if method.name == "drop":
                 if "Drop" not in info.traits:
                     raise CompileError(
-                        f"method 'drop' of class '{info.name}' requires "
-                        f"'class {info.name} implements Drop'",
+                        f"method 'drop' of class '{label}' requires "
+                        f"'class {label} implements Drop'",
                         line=method.line,
                     )
                 if method.param_types:
                     raise CompileError(
-                        f"drop method of class '{info.name}' must not take "
+                        f"drop method of class '{label}' must not take "
                         "parameters",
                         line=method.line,
                     )
                 if method.return_type is not Type.VOID:
                     raise CompileError(
-                        f"drop method of class '{info.name}' must return void",
+                        f"drop method of class '{label}' must return void",
                         line=method.line,
                     )
         info.has_custom_clone = "clone" in info.methods
@@ -1153,19 +1409,19 @@ class TypeChecker:
         if "Copy" in info.traits:
             if "Drop" in info.traits or info.has_custom_drop:
                 raise CompileError(
-                    f"class '{info.name}' cannot implement both Copy and Drop",
+                    f"class '{label}' cannot implement both Copy and Drop",
                     line=info.line,
                 )
             if info.has_custom_clone:
                 raise CompileError(
-                    f"class '{info.name}' implements Copy and cannot define a "
+                    f"class '{label}' implements Copy and cannot define a "
                     "custom clone method",
                     line=info.line,
                 )
             for field in info.fields:
                 if not self._is_copy_type(field.var_type):
                     raise CompileError(
-                        f"class '{info.name}' cannot implement Copy because "
+                        f"class '{label}' cannot implement Copy because "
                         f"field '{field.name}' has owning type "
                         f"{field.var_type.value}",
                         line=info.line,
@@ -1175,6 +1431,10 @@ class TypeChecker:
         program = unit.program
         self._current_class = None
         self._current_method = None
+        self._generics = {}
+        self._generic_classes = {}
+        self._defer_generic_class_bodies = True
+        self._pending_generic_class_checks = []
         self._loop_depth = 0
 
         for imported in unit.imports:
@@ -1226,11 +1486,15 @@ class TypeChecker:
                     )
                 function_names.add(item.name)
 
-        # Classes must be collected before signatures so reference parameter
-        # types such as ``&Point`` can be canonicalized to module-qualified names.
+        # Collect raw generic classes first so generic and non-generic
+        # signatures can resolve ``Box<int>``-style class types.
         self._classes = {}
+        for index, item in enumerate(program.items):
+            if isinstance(item, ClassDecl) and item.type_params:
+                self._collect_generic_class(item, is_root, index)
+
         for item in program.items:
-            if isinstance(item, ClassDecl):
+            if isinstance(item, ClassDecl) and not item.type_params:
                 canonical = (
                     item.name
                     if is_root
@@ -1240,34 +1504,58 @@ class TypeChecker:
                 self._classes[item.name] = info
                 self._all_classes[canonical] = info
 
-        for info in self._classes.values():
+        for item in program.items:
+            if not isinstance(item, ClassDecl) or item.type_params:
+                continue
+            info = self._classes[item.name]
+            canonical_fields: list[FieldInfo] = []
+            field_index: dict[str, int] = {}
+            for field_decl, field_info in zip(item.fields, info.fields):
+                field_type = self._canonicalize_type(
+                    field_info.var_type, field_info.line
+                )
+                field_decl.var_type = field_type
+                field_index[field_info.name] = len(canonical_fields)
+                canonical_fields.append(
+                    FieldInfo(
+                        field_info.name,
+                        field_type,
+                        field_info.mutable,
+                        field_info.line,
+                    )
+                )
+            info.fields = tuple(canonical_fields)
+            info.field_index = field_index
             rebuilt_methods: dict[str, MethodInfo] = {}
-            for name, method in info.methods.items():
+            for method_decl in item.methods:
                 return_type = self._canonicalize_type(
-                    method.return_type, method.line
+                    method_decl.return_type, method_decl.line
                 )
                 if isinstance(return_type, ArrayType) and return_type.length is None:
                     raise CompileError(
                         "fixed-array return types must use ref int[]",
-                        line=method.line,
+                        line=method_decl.line,
                     )
                 param_types = tuple(
-                    self._canonicalize_param_type(param_type, method.line)
-                    for param_type in method.param_types
+                    self._canonicalize_param_type(param.var_type, method_decl.line)
+                    for param in method_decl.params
                 )
+                method_decl.return_type = return_type
+                for param, param_type in zip(method_decl.params, param_types):
+                    param.var_type = param_type
                 ref_return = self._resolve_ref_return(
                     return_type,
                     param_types,
                     True,
-                    method.line,
-                    f"method '{info.name}.{name}'",
+                    method_decl.line,
+                    f"method '{info.name}.{method_decl.name}'",
                 )
-                rebuilt_methods[name] = MethodInfo(
-                    method.name,
+                rebuilt_methods[method_decl.name] = MethodInfo(
+                    method_decl.name,
                     return_type,
                     param_types,
-                    method.is_rw,
-                    method.line,
+                    method_decl.is_rw,
+                    method_decl.line,
                     ref_return,
                 )
             info.methods = rebuilt_methods
@@ -1277,7 +1565,7 @@ class TypeChecker:
 
         self._functions = {}
         for item in program.items:
-            if isinstance(item, Function):
+            if isinstance(item, Function) and not item.type_params:
                 return_type = self._canonicalize_type(
                     item.return_type, item.line
                 )
@@ -1290,6 +1578,9 @@ class TypeChecker:
                     self._canonicalize_param_type(param.var_type, item.line)
                     for param in item.params
                 )
+                item.return_type = return_type
+                for param, param_type in zip(item.params, param_types):
+                    param.var_type = param_type
                 ref_return = self._resolve_ref_return(
                     return_type,
                     param_types,
@@ -1301,23 +1592,122 @@ class TypeChecker:
                     return_type, param_types, ref_return
                 )
 
+        for index, item in enumerate(program.items):
+            if isinstance(item, Function) and item.type_params:
+                self._collect_generic_function(item, index)
+
         if is_root:
             main = self._functions.get("main")
             if main is None or main.return_type != Type.INT or main.param_types:
                 raise CompileError("need a function 'int main()'")
 
-        global_scope: dict[str, Symbol] = {}
-        for item in program.items:
+        const_scope: dict[str, Symbol] = {}
+        scope_before_item: dict[int, dict[str, Symbol]] = {}
+        for index, item in enumerate(program.items):
+            scope_before_item[index] = dict(const_scope)
+            if isinstance(item, Function) and item.type_params:
+                self._generics[item.name].global_scope = dict(const_scope)
+            elif isinstance(item, ClassDecl) and item.type_params:
+                self._generic_classes[item.name].global_scope = dict(const_scope)
             if isinstance(item, ConstDecl):
                 self._check_not_imported(item.name, item.line)
-                self._check_const_decl(item, global_scope)
-            elif isinstance(item, Function):
-                self._check_function(item, global_scope)
+                self._current_global_scope = const_scope
+                self._check_const_decl(item, const_scope)
+
+        for info in self._generics.values():
+            info.global_scope = dict(scope_before_item[info.item_index])
+        for info in self._generic_classes.values():
+            info.global_scope = dict(scope_before_item[info.item_index])
+
+        self._defer_generic_class_bodies = False
+        self._current_global_scope = const_scope
+        self._flush_pending_generic_class_checks()
+
+        for index, item in enumerate(program.items):
+            scope = scope_before_item[index]
+            if isinstance(item, ConstDecl):
+                continue
+            if isinstance(item, Function):
+                if item.type_params:
+                    continue
+                self._current_global_scope = scope
+                self._check_function(item, scope)
             elif isinstance(item, ClassDecl):
-                self._check_class_methods(item, global_scope)
+                if item.type_params:
+                    continue
+                self._current_global_scope = scope
+                self._check_class_methods(item, scope)
 
         self._module_functions[self._module_key] = dict(self._functions)
-        self._module_consts[self._module_key] = dict(global_scope)
+        self._module_consts[self._module_key] = dict(const_scope)
+        self._module_generics[self._module_key] = dict(self._generics)
+        self._module_generic_classes[self._module_key] = dict(
+            self._generic_classes
+        )
+        self._module_classes[self._module_key] = dict(self._classes)
+        self._module_imports[self._module_key] = set(self._imported_names)
+
+    def _collect_generic_class(
+        self, declaration: ClassDecl, is_root: bool, item_index: int
+    ) -> None:
+        if not declaration.fields:
+            raise CompileError(
+                f"class '{declaration.name}' must declare at least one field",
+                line=declaration.line,
+            )
+        field_names: set[str] = set()
+        for field in declaration.fields:
+            if field.name in field_names:
+                raise CompileError(
+                    f"'{field.name}' already declared", line=field.line
+                )
+            field_names.add(field.name)
+            if isinstance(field.var_type, RefType):
+                raise CompileError(
+                    "reference fields are not supported yet", line=field.line
+                )
+            if field.var_type is Type.VOID:
+                raise CompileError(
+                    "a field cannot have type void", line=field.line
+                )
+            if (
+                isinstance(field.var_type, ArrayType)
+                and field.var_type.length is None
+            ):
+                raise CompileError(
+                    "fixed-array fields are not supported yet", line=field.line
+                )
+        for trait in declaration.traits:
+            if trait not in {"Copy", "Clone", "Drop"}:
+                raise CompileError(
+                    f"unknown trait '{trait}'; supported traits are Copy, "
+                    "Clone, and Drop",
+                    line=declaration.line,
+                )
+        method_names: set[str] = set()
+        for method in declaration.methods:
+            if method.name in field_names or method.name in method_names:
+                raise CompileError(
+                    f"'{method.name}' already declared", line=method.line
+                )
+            method_names.add(method.name)
+        canonical_base = (
+            declaration.name
+            if is_root
+            else f"{self._module_key}.{declaration.name}"
+        )
+        info = GenericClassInfo(
+            self._module_key,
+            declaration.name,
+            canonical_base,
+            declaration,
+            declaration.type_params,
+            declaration.line,
+            self._current_file,
+            item_index=item_index,
+        )
+        self._generic_classes[declaration.name] = info
+        self._all_generic_classes[canonical_base] = info
 
     def _build_class_info(
         self, declaration: ClassDecl, canonical_name: str
@@ -1381,8 +1771,49 @@ class TypeChecker:
             line=declaration.line,
         )
 
+    def _collect_generic_function(
+        self, function: Function, item_index: int
+    ) -> None:
+        if function.name == "main":
+            raise CompileError(
+                "function 'main' cannot be generic", line=function.line
+            )
+        type_params = function.type_params
+        return_type = self._canonicalize_generic_type(
+            function.return_type, function.line, type_params
+        )
+        if isinstance(return_type, ArrayType) and return_type.length is None:
+            raise CompileError(
+                "fixed-array return types must use ref int[]",
+                line=function.line,
+            )
+        param_types = tuple(
+            self._canonicalize_generic_param_type(
+                param.var_type, function.line, type_params
+            )
+            for param in function.params
+        )
+        function.return_type = return_type
+        for param, param_type in zip(function.params, param_types):
+            param.var_type = param_type
+        self._generics[function.name] = GenericFunctionInfo(
+            self._module_key,
+            function.name,
+            function,
+            type_params,
+            return_type,
+            param_types,
+            function.line,
+            self._current_file,
+            item_index=item_index,
+        )
+
     def _check_function(
-        self, function: Function, global_scope: dict[str, Symbol]
+        self,
+        function: Function,
+        global_scope: dict[str, Symbol],
+        signature: FunctionSignature | SpecializedGeneric | None = None,
+        display_name: str | None = None,
     ) -> None:
         self._current_class = None
         self._current_method = None
@@ -1392,7 +1823,9 @@ class TypeChecker:
         self._next_borrow_id = 0
 
         self._loop_move_effects = []
-        signature = self._functions[function.name]
+        if signature is None:
+            signature = self._functions[function.name]
+        shown_name = display_name or function.name
         self._return_ref_info = signature.ref_return
         self._allowed_return_origins = set()
         if signature.ref_return is not None:
@@ -1417,7 +1850,7 @@ class TypeChecker:
             )
             if not termination and signature.return_type is not Type.VOID:
                 raise CompileError(
-                    f"'{function.name}' can end without return", line=function.line
+                    f"'{shown_name}' can end without return", line=function.line
                 )
         finally:
             self._return_ref_info = None
@@ -1472,7 +1905,7 @@ class TypeChecker:
             )
             if not termination and method_info.return_type is not Type.VOID:
                 raise CompileError(
-                    f"'{class_info.name}.{method_info.name}' can end without return",
+                    f"'{self._class_label(class_info)}.{method_info.name}' can end without return",
                     line=declaration.line,
                 )
         finally:
@@ -2043,11 +2476,11 @@ class TypeChecker:
                         if statement.field_name in class_info.methods:
                             raise CompileError(
                                 f"'{statement.field_name}' is a method of "
-                                f"class '{class_info.name}', not a field",
+                                f"class '{self._class_label(class_info)}', not a field",
                                 line=statement.line,
                             )
                         raise CompileError(
-                            f"class '{class_info.name}' has no field "
+                            f"class '{self._class_label(class_info)}' has no field "
                             f"'{statement.field_name}'",
                             line=statement.line,
                         )
@@ -2056,7 +2489,7 @@ class TypeChecker:
                     if not field.mutable:
                         raise CompileError(
                             f"field '{statement.field_name}' of class "
-                            f"'{class_info.name}' is read-only; declare it "
+                            f"'{self._class_label(class_info)}' is read-only; declare it "
                             "with 'rw'",
                             line=statement.line,
                         )
@@ -2143,11 +2576,11 @@ class TypeChecker:
                 if statement.field_name in class_info.methods:
                     raise CompileError(
                         f"'{statement.field_name}' is a method of class "
-                        f"'{class_info.name}', not a field",
+                        f"'{self._class_label(class_info)}', not a field",
                         line=statement.line,
                     )
                 raise CompileError(
-                    f"class '{class_info.name}' has no field "
+                    f"class '{self._class_label(class_info)}' has no field "
                     f"'{statement.field_name}'",
                     line=statement.line,
                 )
@@ -2161,7 +2594,7 @@ class TypeChecker:
                 )
             if not field.mutable:
                 raise CompileError(
-                    f"field '{statement.field_name}' of class '{class_info.name}' "
+                    f"field '{statement.field_name}' of class '{self._class_label(class_info)}' "
                     f"is read-only; declare it with 'rw'",
                     line=statement.line,
                 )
@@ -2645,8 +3078,14 @@ class TypeChecker:
                 return self._check_self_method_call(
                     expression, scope, consume
                 )
+            if expression.name in self._generic_classes:
+                return self._check_generic_constructor_call(expression, scope)
             if expression.name in self._classes:
                 return self._check_constructor_call(expression, scope)
+            if expression.name in self._generics:
+                return self._check_generic_call(
+                    expression, self._generics[expression.name], scope, consume
+                )
             return self._check_function_call(expression, scope, consume)
 
         if isinstance(expression, Cast):
@@ -2731,7 +3170,7 @@ class TypeChecker:
                     and "Clone" not in class_info.traits
                 ):
                     raise CompileError(
-                        f"class '{class_info.name}' implements Drop; implement "
+                        f"class '{self._class_label(class_info)}' implements Drop; implement "
                         "Clone to clone it",
                         line=expression.line,
                     )
@@ -2989,7 +3428,7 @@ class TypeChecker:
                     )
                 if not field.mutable:
                     raise CompileError(
-                        f"field '{operand.member}' of class '{class_info.name}' "
+                        f"field '{operand.member}' of class '{self._class_label(class_info)}' "
                         "is read-only; declare it with 'rw'",
                         line=borrow.line,
                     )
@@ -3690,6 +4129,11 @@ class TypeChecker:
     def _check_constructor_call(
         self, expression: Call, scope: dict[str, Symbol]
     ) -> LangType:
+        if expression.type_args:
+            raise CompileError(
+                f"class '{expression.name}' is not generic",
+                line=expression.line,
+            )
         class_info = self._classes[expression.name]
         if len(expression.args) != len(class_info.fields):
             raise CompileError(f"bad call to '{expression.name}'", line=expression.line)
@@ -3700,7 +4144,7 @@ class TypeChecker:
             scope,
             expression.line,
         )
-        class_type = ClassType(class_info.name)
+        class_type = self._class_type(class_info)
         expression.ty = class_type
         expression.constructor_class = class_info.name
         return class_type
@@ -3708,6 +4152,11 @@ class TypeChecker:
     def _check_function_call(
         self, expression: Call, scope: dict[str, Symbol], consume: bool = True
     ) -> LangType:
+        if expression.type_args:
+            raise CompileError(
+                f"function '{expression.name}' is not generic",
+                line=expression.line,
+            )
         signature = self._functions.get(expression.name)
         if signature is None or len(signature.param_types) != len(expression.args):
             raise CompileError(f"bad call to '{expression.name}'", line=expression.line)
@@ -3731,6 +4180,840 @@ class TypeChecker:
             consume,
         )
 
+    def _unify_generic_pattern(
+        self,
+        info: GenericFunctionInfo | GenericClassInfo,
+        pattern: LangType,
+        actual: LangType,
+        inferred: dict[str, LangType],
+        arg_index: int,
+        line: int,
+    ) -> None:
+        kind = getattr(info, "kind", "function")
+        if isinstance(pattern, ClassType) and pattern.name in info.type_params:
+            if actual is Type.VOID:
+                raise CompileError(
+                    f"cannot use void as type argument '{pattern.name}' for "
+                    f"generic {kind} '{info.name}' (defined at line {info.line})",
+                    line=line,
+                )
+            previous = inferred.get(pattern.name)
+            if previous is None:
+                inferred[pattern.name] = actual
+            elif previous != actual:
+                raise CompileError(
+                    f"cannot infer type arguments for generic {kind} "
+                    f"'{info.name}': argument {arg_index} has type "
+                    f"{actual.value}, inconsistent with {previous.value} "
+                    f"(defined at line {info.line})",
+                    line=line,
+                )
+            return
+        if isinstance(pattern, ClassType) and pattern.type_args:
+            if isinstance(actual, ClassType) and actual.type_args:
+                pattern_base = pattern.name
+                actual_base = actual.name.split("$g$", 1)[0]
+                if pattern_base == actual_base or actual_base.endswith(
+                    "." + pattern_base
+                ):
+                    for pattern_arg, actual_arg in zip(
+                        pattern.type_args, actual.type_args
+                    ):
+                        self._unify_generic_pattern(
+                            info,
+                            pattern_arg,
+                            actual_arg,
+                            inferred,
+                            arg_index,
+                            line,
+                        )
+            return
+        if isinstance(pattern, RefType):
+            target_actual = (
+                actual.target if isinstance(actual, RefType) else actual
+            )
+            self._unify_generic_pattern(
+                info, pattern.target, target_actual, inferred, arg_index, line
+            )
+            return
+        if isinstance(pattern, ListType) and isinstance(actual, ListType):
+            self._unify_generic_pattern(
+                info, pattern.element, actual.element, inferred, arg_index, line
+            )
+            return
+        if isinstance(pattern, SetType) and isinstance(actual, SetType):
+            self._unify_generic_pattern(
+                info, pattern.element, actual.element, inferred, arg_index, line
+            )
+            return
+        if isinstance(pattern, StackType) and isinstance(actual, StackType):
+            self._unify_generic_pattern(
+                info, pattern.element, actual.element, inferred, arg_index, line
+            )
+            return
+        if isinstance(pattern, QueueType) and isinstance(actual, QueueType):
+            self._unify_generic_pattern(
+                info, pattern.element, actual.element, inferred, arg_index, line
+            )
+            return
+        if isinstance(pattern, ObjectType) and isinstance(actual, ObjectType):
+            self._unify_generic_pattern(
+                info, pattern.value_type, actual.value_type, inferred, arg_index, line
+            )
+            return
+        if isinstance(pattern, MapType) and isinstance(actual, MapType):
+            self._unify_generic_pattern(
+                info, pattern.key, actual.key, inferred, arg_index, line
+            )
+            self._unify_generic_pattern(
+                info,
+                pattern.value_type,
+                actual.value_type,
+                inferred,
+                arg_index,
+                line,
+            )
+            return
+        if isinstance(pattern, ArrayType) and isinstance(actual, ArrayType):
+            self._unify_generic_pattern(
+                info, pattern.element, actual.element, inferred, arg_index, line
+            )
+
+    def _infer_generic_argument(
+        self,
+        info: GenericFunctionInfo | GenericClassInfo,
+        pattern: LangType,
+        arg: Expr,
+        scope: dict[str, Symbol],
+        inferred: dict[str, LangType],
+        arg_index: int,
+        line: int,
+    ) -> None:
+        if isinstance(arg, ArrayLiteral) and isinstance(
+            pattern, (ListType, SetType, StackType, QueueType)
+        ):
+            for element in arg.elements:
+                self._infer_generic_argument(
+                    info,
+                    pattern.element,
+                    element,
+                    scope,
+                    inferred,
+                    arg_index,
+                    line,
+                )
+            return
+        if isinstance(arg, ArrayLiteral) and isinstance(pattern, ArrayType):
+            for element in arg.elements:
+                self._infer_generic_argument(
+                    info,
+                    pattern.element,
+                    element,
+                    scope,
+                    inferred,
+                    arg_index,
+                    line,
+                )
+            return
+        actual = self._check_expr(arg, scope, consume=False)
+        self._unify_generic_pattern(
+            info, pattern, actual, inferred, arg_index, line
+        )
+
+    def _check_generic_call(
+        self,
+        expression: Call | MemberCall,
+        info: GenericFunctionInfo,
+        scope: dict[str, Symbol],
+        consume: bool,
+        namespace_module: str | None = None,
+    ) -> LangType:
+        line = expression.line
+        if len(expression.args) != len(info.param_types):
+            raise CompileError(
+                f"bad call to '{info.name}': expects {len(info.param_types)} "
+                f"argument(s), found {len(expression.args)} (generic function "
+                f"defined at line {info.line})",
+                line=line,
+            )
+        concrete_types: list[LangType]
+        if expression.type_args:
+            if len(expression.type_args) != len(info.type_params):
+                raise CompileError(
+                    f"generic function '{info.name}' expects "
+                    f"{len(info.type_params)} type argument(s), found "
+                    f"{len(expression.type_args)} (defined at line {info.line})",
+                    line=line,
+                )
+            concrete_types = []
+            for index, type_arg in enumerate(expression.type_args, start=1):
+                try:
+                    canonical = self._canonicalize_type(type_arg, line)
+                except CompileError as error:
+                    raise CompileError(
+                        f"{error.message} in type argument {index} of generic "
+                        f"function '{info.name}' (defined at line {info.line})",
+                        line=error.line,
+                        file=error.file,
+                    ) from None
+                if canonical is Type.VOID:
+                    raise CompileError(
+                        f"cannot use void as type argument {index} of generic "
+                        f"function '{info.name}' (defined at line {info.line})",
+                        line=line,
+                    )
+                concrete_types.append(canonical)
+        else:
+            inferred: dict[str, LangType] = {}
+            for index, (arg, pattern) in enumerate(
+                zip(expression.args, info.param_types), start=1
+            ):
+                self._infer_generic_argument(
+                    info, pattern, arg, scope, inferred, index, line
+                )
+            missing = [
+                name for name in info.type_params if name not in inferred
+            ]
+            if missing:
+                joined = ", ".join(missing)
+                raise CompileError(
+                    f"cannot infer type argument(s) {joined} for generic "
+                    f"function '{info.name}'; specify explicit type arguments "
+                    f"(defined at line {info.line})",
+                    line=line,
+                )
+            concrete_types = [inferred[name] for name in info.type_params]
+
+        concrete_tuple = tuple(concrete_types)
+        display = (
+            f"{info.name}<"
+            + ", ".join(item.value for item in concrete_tuple)
+            + ">"
+        )
+        spec = self._instantiate_generic(info, concrete_tuple, line)
+        try:
+            self._check_call_arguments(
+                display,
+                expression.args,
+                spec.param_types,
+                scope,
+                line,
+            )
+        except CompileError as error:
+            raise CompileError(
+                f"{error.message} (generic function '{info.name}' defined at "
+                f"line {info.line})",
+                line=error.line,
+                file=error.file,
+            ) from None
+        expression.type_args = list(concrete_tuple)
+        expression.ty = spec.return_type
+        expression.resolved_function = spec.codegen_name
+        if namespace_module is not None:
+            assert isinstance(expression, MemberCall)
+            expression.namespace_module = namespace_module
+        return self._finish_reference_call(
+            expression,
+            spec.return_type,
+            spec.ref_return,
+            None,
+            scope,
+            consume,
+        )
+
+    def _instantiate_generic(
+        self,
+        info: GenericFunctionInfo,
+        concrete_types: tuple[LangType, ...],
+        call_line: int,
+    ) -> SpecializedGeneric:
+        key = (info.module_key, info.name, concrete_types)
+        cached = self._generic_cache.get(key)
+        if cached is not None:
+            return cached
+        display = (
+            f"{info.name}<"
+            + ", ".join(item.value for item in concrete_types)
+            + ">"
+        )
+        for active_key, _active_display in self._generic_stack:
+            if (
+                active_key[0] == info.module_key
+                and active_key[1] == info.name
+                and active_key != key
+            ):
+                chain = " -> ".join(
+                    [item for _, item in self._generic_stack] + [display]
+                )
+                raise CompileError(
+                    f"cyclic generic instantiation: {chain} (generic function "
+                    f"'{info.name}' defined at line {info.line})",
+                    line=call_line,
+                )
+
+        mapping = {
+            name: value for name, value in zip(info.type_params, concrete_types)
+        }
+        declaration = copy.deepcopy(info.declaration)
+        substitute_ast(declaration, mapping)
+        declaration.type_params = ()
+        codegen_name = generic_function_codegen_name(
+            info.module_key, info.name, concrete_types
+        )
+
+        saved_context = (
+            self._module_key,
+            self._current_file,
+            self._imported_names,
+            self._functions,
+            self._generics,
+            self._generic_classes,
+            self._classes,
+            self._current_global_scope,
+        )
+        saved_analysis = (
+            self._current_class,
+            self._current_method,
+            self._loop_depth,
+            self._loop_move_effects,
+            self._loop_states,
+            self._borrow_scopes,
+            self._next_borrow_id,
+            self._return_ref_info,
+            self._allowed_return_origins,
+        )
+        same_module = (
+            info.module_key == self._module_key
+            and self._generics.get(info.name) is info
+        )
+        if same_module:
+            target_functions = self._functions
+            target_generics = self._generics
+            target_generic_classes = self._generic_classes
+            target_classes = self._classes
+            target_imports = self._imported_names
+            target_scope = info.global_scope or self._current_global_scope
+        else:
+            target_functions = self._module_functions.get(info.module_key, {})
+            target_generics = self._module_generics.get(info.module_key, {})
+            target_generic_classes = self._module_generic_classes.get(
+                info.module_key, {}
+            )
+            target_classes = self._module_classes.get(info.module_key, {})
+            target_imports = self._module_imports.get(info.module_key, set())
+            target_scope = info.global_scope or self._module_consts.get(
+                info.module_key, {}
+            )
+        self._module_key = info.module_key
+        self._current_file = info.file
+        self._imported_names = target_imports
+        self._functions = target_functions
+        self._generics = target_generics
+        self._generic_classes = target_generic_classes
+        self._classes = target_classes
+        self._current_global_scope = target_scope
+        spec: SpecializedGeneric | None = None
+        try:
+            self._generic_stack.append((key, display))
+            try:
+                return_type = substitute_type(info.return_type, mapping)
+                return_type = self._canonicalize_type(return_type, info.line)
+                if isinstance(return_type, ArrayType) and return_type.length is None:
+                    raise CompileError(
+                        "fixed-array return types must use ref int[]",
+                        line=info.line,
+                    )
+                param_types = tuple(
+                    self._canonicalize_param_type(
+                        substitute_type(param_type, mapping), info.line
+                    )
+                    for param_type in info.param_types
+                )
+                ref_return = self._resolve_ref_return(
+                    return_type,
+                    param_types,
+                    False,
+                    info.line,
+                    f"generic function '{display}'",
+                )
+            except CompileError as error:
+                raise CompileError(
+                    f"{error.message} [while instantiating generic function "
+                    f"'{display}' (defined at line {info.line}) from call at "
+                    f"line {call_line}]",
+                    line=error.line,
+                    file=error.file or info.file,
+                ) from None
+            declaration.return_type = return_type
+            for param, param_type in zip(declaration.params, param_types):
+                param.var_type = param_type
+            spec = SpecializedGeneric(
+                codegen_name, concrete_types, return_type, param_types, ref_return
+            )
+            self._generic_cache[key] = spec
+            try:
+                self._check_function(
+                    declaration,
+                    target_scope,
+                    signature=spec,
+                    display_name=display,
+                )
+            except CompileError as error:
+                self._generic_cache.pop(key, None)
+                raise CompileError(
+                    f"{error.message} [while instantiating generic function "
+                    f"'{display}' (defined at line {info.line}) from call at "
+                    f"line {call_line}]",
+                    line=error.line,
+                    file=error.file or info.file,
+                ) from None
+            self.compilation.generic_instances.append(
+                GenericInstance(
+                    info.module_key,
+                    info.name,
+                    codegen_name,
+                    concrete_types,
+                    declaration,
+                    info.line,
+                )
+            )
+        finally:
+            if self._generic_stack and self._generic_stack[-1][0] == key:
+                self._generic_stack.pop()
+            (
+                self._module_key,
+                self._current_file,
+                self._imported_names,
+                self._functions,
+                self._generics,
+                self._generic_classes,
+                self._classes,
+                self._current_global_scope,
+            ) = saved_context
+            (
+                self._current_class,
+                self._current_method,
+                self._loop_depth,
+                self._loop_move_effects,
+                self._loop_states,
+                self._borrow_scopes,
+                self._next_borrow_id,
+                self._return_ref_info,
+                self._allowed_return_origins,
+            ) = saved_analysis
+        assert spec is not None
+        return spec
+
+    def _check_generic_class_bodies(
+        self,
+        info: GenericClassInfo,
+        spec: SpecializedClass,
+        declaration: ClassDecl,
+        call_line: int,
+        target_scope: dict[str, Symbol],
+    ) -> None:
+        display = (
+            f"{info.name}<"
+            + ", ".join(item.value for item in spec.concrete_types)
+            + ">"
+        )
+        for method in declaration.methods:
+            method_info = spec.class_info.methods[method.name]
+            try:
+                self._check_method(
+                    spec.class_info, method_info, method, target_scope
+                )
+            except CompileError as error:
+                if "[while instantiating generic class" in error.message:
+                    raise
+                raise CompileError(
+                    f"{error.message} [while instantiating generic class "
+                    f"'{display}' (defined at line {info.line}) from use at "
+                    f"line {call_line}]",
+                    line=error.line,
+                    file=error.file or info.file,
+                ) from None
+
+    def _flush_pending_generic_class_checks(self) -> None:
+        if not self._pending_generic_class_checks:
+            return
+        saved_analysis = (
+            self._current_class,
+            self._current_method,
+            self._loop_depth,
+            self._loop_move_effects,
+            self._loop_states,
+            self._borrow_scopes,
+            self._next_borrow_id,
+            self._return_ref_info,
+            self._allowed_return_origins,
+        )
+        try:
+            while self._pending_generic_class_checks:
+                info, spec, declaration, call_line = (
+                    self._pending_generic_class_checks.pop(0)
+                )
+                self._current_global_scope = (
+                    info.global_scope or self._current_global_scope
+                )
+                self._check_generic_class_bodies(
+                    info,
+                    spec,
+                    declaration,
+                    call_line,
+                    self._current_global_scope,
+                )
+        finally:
+            (
+                self._current_class,
+                self._current_method,
+                self._loop_depth,
+                self._loop_move_effects,
+                self._loop_states,
+                self._borrow_scopes,
+                self._next_borrow_id,
+                self._return_ref_info,
+                self._allowed_return_origins,
+            ) = saved_analysis
+
+    def _instantiate_generic_class(
+        self,
+        info: GenericClassInfo,
+        concrete_types: tuple[LangType, ...],
+        call_line: int,
+    ) -> SpecializedClass:
+        key = (info.module_key, info.name, concrete_types)
+        cached = self._generic_class_cache.get(key)
+        if cached is not None:
+            return cached
+        display = (
+            f"{info.name}<"
+            + ", ".join(item.value for item in concrete_types)
+            + ">"
+        )
+        for active_key, _active_display in self._generic_class_stack:
+            if (
+                active_key[0] == info.module_key
+                and active_key[1] == info.name
+            ):
+                chain = " -> ".join(
+                    [item for _, item in self._generic_class_stack] + [display]
+                )
+                raise CompileError(
+                    f"cyclic generic class instantiation: {chain} (generic "
+                    f"class '{info.name}' defined at line {info.line})",
+                    line=call_line,
+                )
+        mapping = {
+            name: value for name, value in zip(info.type_params, concrete_types)
+        }
+        declaration = copy.deepcopy(info.declaration)
+        substitute_ast(declaration, mapping)
+        declaration.type_params = ()
+        codegen_name = generic_class_codegen_name(
+            info.module_key, info.name, concrete_types
+        )
+
+        saved_context = (
+            self._module_key,
+            self._current_file,
+            self._imported_names,
+            self._functions,
+            self._generics,
+            self._generic_classes,
+            self._classes,
+            self._current_global_scope,
+        )
+        saved_analysis = (
+            self._current_class,
+            self._current_method,
+            self._loop_depth,
+            self._loop_move_effects,
+            self._loop_states,
+            self._borrow_scopes,
+            self._next_borrow_id,
+            self._return_ref_info,
+            self._allowed_return_origins,
+        )
+        same_module = (
+            info.module_key == self._module_key
+            and self._generic_classes.get(info.name) is info
+        )
+        if same_module:
+            target_functions = self._functions
+            target_generics = self._generics
+            target_generic_classes = self._generic_classes
+            target_classes = self._classes
+            target_imports = self._imported_names
+            target_scope = info.global_scope or self._current_global_scope
+        else:
+            target_functions = self._module_functions.get(info.module_key, {})
+            target_generics = self._module_generics.get(info.module_key, {})
+            target_generic_classes = self._module_generic_classes.get(
+                info.module_key, {}
+            )
+            target_classes = self._module_classes.get(info.module_key, {})
+            target_imports = self._module_imports.get(info.module_key, set())
+            target_scope = info.global_scope or self._module_consts.get(
+                info.module_key, {}
+            )
+        self._module_key = info.module_key
+        self._current_file = info.file
+        self._imported_names = target_imports
+        self._functions = target_functions
+        self._generics = target_generics
+        self._generic_classes = target_generic_classes
+        self._classes = target_classes
+        self._current_global_scope = target_scope
+        pushed = False
+        appended = False
+        spec: SpecializedClass | None = None
+        try:
+            self._generic_class_stack.append((key, display))
+            pushed = True
+            fields: list[FieldInfo] = []
+            field_index: dict[str, int] = {}
+            for field in declaration.fields:
+                field_type = self._canonicalize_type(
+                    field.var_type, field.line
+                )
+                if isinstance(field_type, RefType):
+                    raise CompileError(
+                        "reference fields are not supported yet",
+                        line=field.line,
+                    )
+                if field_type is Type.VOID:
+                    raise CompileError(
+                        "a field cannot have type void", line=field.line
+                    )
+                if (
+                    isinstance(field_type, ArrayType)
+                    and field_type.length is None
+                ):
+                    raise CompileError(
+                        "fixed-array fields are not supported yet",
+                        line=field.line,
+                    )
+                field.var_type = field_type
+                if field.name in field_index:
+                    raise CompileError(
+                        f"'{field.name}' already declared", line=field.line
+                    )
+                field_index[field.name] = len(fields)
+                fields.append(
+                    FieldInfo(
+                        field.name, field_type, field.mutable, field.line
+                    )
+                )
+            class_info = ClassInfo(
+                codegen_name,
+                tuple(fields),
+                field_index,
+                {},
+                traits=frozenset(declaration.traits),
+                line=info.line,
+                type_args=concrete_types,
+                display_name=ClassType(
+                    codegen_name, concrete_types
+                ).value,
+            )
+            spec = SpecializedClass(codegen_name, concrete_types, class_info)
+            self._generic_class_cache[key] = spec
+            self._all_classes[codegen_name] = class_info
+            self.compilation.generic_class_instances.append(
+                GenericClassInstance(
+                    info.module_key,
+                    info.name,
+                    codegen_name,
+                    concrete_types,
+                    declaration,
+                    info.line,
+                )
+            )
+            appended = True
+            rebuilt_methods: dict[str, MethodInfo] = {}
+            for method in declaration.methods:
+                return_type = self._canonicalize_type(
+                    method.return_type, method.line
+                )
+                if isinstance(return_type, ArrayType) and return_type.length is None:
+                    raise CompileError(
+                        "fixed-array return types must use ref int[]",
+                        line=method.line,
+                    )
+                param_types = tuple(
+                    self._canonicalize_param_type(param.var_type, method.line)
+                    for param in method.params
+                )
+                method.return_type = return_type
+                for param, param_type in zip(method.params, param_types):
+                    param.var_type = param_type
+                ref_return = self._resolve_ref_return(
+                    return_type,
+                    param_types,
+                    True,
+                    method.line,
+                    f"method '{display}.{method.name}'",
+                )
+                rebuilt_methods[method.name] = MethodInfo(
+                    method.name,
+                    return_type,
+                    param_types,
+                    method.is_rw,
+                    method.line,
+                    ref_return,
+                )
+            class_info.methods = rebuilt_methods
+            self._validate_class_lifecycle(class_info)
+            if self._defer_generic_class_bodies:
+                self._pending_generic_class_checks.append(
+                    (info, spec, declaration, call_line)
+                )
+            else:
+                self._check_generic_class_bodies(
+                    info, spec, declaration, call_line, target_scope
+                )
+        except CompileError as error:
+            self._generic_class_cache.pop(key, None)
+            self._all_classes.pop(codegen_name, None)
+            if appended:
+                for index in range(
+                    len(self.compilation.generic_class_instances) - 1, -1, -1
+                ):
+                    instance = self.compilation.generic_class_instances[index]
+                    if instance.codegen_name == codegen_name:
+                        del self.compilation.generic_class_instances[index]
+                        break
+            if "[while instantiating generic class" in error.message:
+                raise
+            raise CompileError(
+                f"{error.message} [while instantiating generic class "
+                f"'{display}' (defined at line {info.line}) from use at line "
+                f"{call_line}]",
+                line=error.line,
+                file=error.file or info.file,
+            ) from None
+        finally:
+            if pushed and self._generic_class_stack:
+                self._generic_class_stack.pop()
+            (
+                self._module_key,
+                self._current_file,
+                self._imported_names,
+                self._functions,
+                self._generics,
+                self._generic_classes,
+                self._classes,
+                self._current_global_scope,
+            ) = saved_context
+            (
+                self._current_class,
+                self._current_method,
+                self._loop_depth,
+                self._loop_move_effects,
+                self._loop_states,
+                self._borrow_scopes,
+                self._next_borrow_id,
+                self._return_ref_info,
+                self._allowed_return_origins,
+            ) = saved_analysis
+        assert spec is not None
+        return spec
+
+    def _check_generic_constructor_call(
+        self, expression: Call, scope: dict[str, Symbol]
+    ) -> LangType:
+        info = self._generic_classes.get(expression.name)
+        if info is None:
+            info = self._all_generic_classes.get(expression.name)
+        if info is None:
+            self._find_generic_class_info(expression.name, expression.line)
+            raise AssertionError("unreachable")
+        line = expression.line
+        field_count = len(info.declaration.fields)
+        if len(expression.args) != field_count:
+            raise CompileError(
+                f"bad call to '{info.name}': expects {field_count} "
+                f"argument(s), found {len(expression.args)} (generic class "
+                f"defined at line {info.line})",
+                line=line,
+            )
+        concrete_types: list[LangType]
+        if expression.type_args:
+            if len(expression.type_args) != len(info.type_params):
+                raise CompileError(
+                    f"generic class '{info.name}' expects "
+                    f"{len(info.type_params)} type argument(s), found "
+                    f"{len(expression.type_args)} (defined at line {info.line})",
+                    line=line,
+                )
+            concrete_types = []
+            for index, type_arg in enumerate(expression.type_args, start=1):
+                try:
+                    canonical = self._canonicalize_type(type_arg, line)
+                except CompileError as error:
+                    raise CompileError(
+                        f"{error.message} in type argument {index} of generic "
+                        f"class '{info.name}' (defined at line {info.line})",
+                        line=error.line,
+                        file=error.file,
+                    ) from None
+                if canonical is Type.VOID:
+                    raise CompileError(
+                        f"cannot use void as type argument {index} of generic "
+                        f"class '{info.name}' (defined at line {info.line})",
+                        line=line,
+                    )
+                concrete_types.append(canonical)
+        else:
+            inferred: dict[str, LangType] = {}
+            for index, (arg, field) in enumerate(
+                zip(expression.args, info.declaration.fields), start=1
+            ):
+                self._infer_generic_argument(
+                    info, field.var_type, arg, scope, inferred, index, line
+                )
+            missing = [
+                name for name in info.type_params if name not in inferred
+            ]
+            if missing:
+                joined = ", ".join(missing)
+                raise CompileError(
+                    f"cannot infer type argument(s) {joined} for generic "
+                    f"class '{info.name}'; specify explicit type arguments "
+                    f"(defined at line {info.line})",
+                    line=line,
+                )
+            concrete_types = [inferred[name] for name in info.type_params]
+
+        concrete_tuple = tuple(concrete_types)
+        display = (
+            f"{info.name}<"
+            + ", ".join(item.value for item in concrete_tuple)
+            + ">"
+        )
+        spec = self._instantiate_generic_class(info, concrete_tuple, line)
+        try:
+            self._check_call_arguments(
+                display,
+                expression.args,
+                [field.var_type for field in spec.class_info.fields],
+                scope,
+                line,
+            )
+        except CompileError as error:
+            raise CompileError(
+                f"{error.message} (generic class '{info.name}' defined at line "
+                f"{info.line})",
+                line=error.line,
+                file=error.file,
+            ) from None
+        expression.type_args = list(concrete_tuple)
+        class_type = self._class_type(spec.class_info)
+        expression.ty = class_type
+        expression.constructor_class = spec.class_info.name
+        return class_type
+
     def _check_builtin_namespace_call(
         self,
         module: str,
@@ -3739,6 +5022,11 @@ class TypeChecker:
         expected: LangType | None,
     ) -> LangType:
         name = expression.method
+        if expression.type_args:
+            raise CompileError(
+                f"function '{module}.{name}' is not generic",
+                line=expression.line,
+            )
         args = expression.args
         line = expression.line
         full_name = f"{module}.{name}"
@@ -4125,11 +5413,11 @@ class TypeChecker:
             if expression.member in class_info.methods:
                 raise CompileError(
                     f"'{expression.member}' is a method of class "
-                    f"'{class_info.name}'; call it with '()'",
+                    f"'{self._class_label(class_info)}'; call it with '()'",
                     line=expression.line,
                 )
             raise CompileError(
-                f"class '{class_info.name}' has no field '{expression.member}'",
+                f"class '{self._class_label(class_info)}' has no field '{expression.member}'",
                 line=expression.line,
             )
 
@@ -4151,6 +5439,17 @@ class TypeChecker:
                     expression.method
                 )
                 full_name = f"{module}.{expression.method}"
+                generic_info = self._module_generics.get(module, {}).get(
+                    expression.method
+                )
+                if generic_info is not None:
+                    return self._check_generic_call(
+                        expression,
+                        generic_info,
+                        scope,
+                        consume,
+                        namespace_module=module,
+                    )
                 if signature is None:
                     if expression.method in self._module_consts.get(module, {}):
                         raise CompileError(
@@ -4159,6 +5458,11 @@ class TypeChecker:
                         )
                     raise CompileError(
                         f"library '{module}' has no function '{expression.method}'",
+                        line=expression.line,
+                    )
+                if expression.type_args:
+                    raise CompileError(
+                        f"function '{full_name}' is not generic",
                         line=expression.line,
                     )
                 if len(expression.args) != len(signature.param_types):
@@ -4189,6 +5493,11 @@ class TypeChecker:
                 module, expression, scope, expected
             )
 
+        if expression.type_args:
+            raise CompileError(
+                f"method '{expression.method}' is not generic",
+                line=expression.line,
+            )
         if expression.receiver is not None:
             receiver_type = self._check_expr(
                 expression.receiver, scope, consume=False
@@ -4215,11 +5524,11 @@ class TypeChecker:
                 if expression.method in class_info.field_index:
                     raise CompileError(
                         f"'{expression.method}' is a field of class "
-                        f"'{class_info.name}', not a method",
+                        f"'{self._class_label(class_info)}', not a method",
                         line=expression.line,
                     )
                 raise CompileError(
-                    f"class '{class_info.name}' has no method "
+                    f"class '{self._class_label(class_info)}' has no method "
                     f"'{expression.method}'",
                     line=expression.line,
                 )
@@ -4305,11 +5614,11 @@ class TypeChecker:
             if expression.method in class_info.field_index:
                 raise CompileError(
                     f"'{expression.method}' is a field of class "
-                    f"'{class_info.name}', not a method",
+                    f"'{self._class_label(class_info)}', not a method",
                     line=expression.line,
                 )
             raise CompileError(
-                f"class '{class_info.name}' has no method '{expression.method}'",
+                f"class '{self._class_label(class_info)}' has no method '{expression.method}'",
                 line=expression.line,
             )
         if len(expression.args) != len(method.param_types):

@@ -1,6 +1,6 @@
 # Kavon
 
-Version 0.16 of a low-level programming language with Rust-like safety,
+Version 0.18 of a low-level programming language with Rust-like safety,
 C++/JavaScript-style syntax, and native code generation through LLVM
 (`llvmlite`).
 
@@ -55,7 +55,7 @@ uv run kavon run basics.kav
 # 40
 ```
 
-## Current language (v0.16)
+## Current language (v0.18)
 
 ### Types
 
@@ -355,6 +355,102 @@ int main() {
 - `void` functions and methods are supported (including `return;`): use them
   for hooks and side-effect-only helpers. `void` cannot be used for variables,
   fields, or parameters.
+
+#### Generic functions (v0.17, Pillar 2A)
+
+```text
+T identity<T>(T value) {              // one type parameter
+    return value;
+}
+
+T pick<T, U>(T first, U second) {     // multiple type parameters
+    return first;
+}
+
+T add<T>(T a, T b) {                  // body is checked per concrete type
+    return a + b;
+}
+
+int main() {
+    int a = identity<int>(5);         // explicit type argument
+    int b = identity(7);              // inferred from the argument
+    int_64 c = identity<int_64>(9);   // separate specialized instance
+    int d = pick(3, "x");             // inference binds T=int, U=string
+    return a + b + int(c) + d + add(1, 2);
+}
+```
+
+- Generic functions use `ReturnType name<T, U>(params)` syntax; type
+  parameters may appear in parameter, return, local, fixed-array, collection,
+  reference, and returned-reference types. Explicit call type arguments use
+  `name<int>(...)`, including on imported modules
+  (`util.identity<int>(5)`); when type arguments are unambiguous they can be
+  inferred from the call arguments (`identity(7)`, `pick(3, "x")`). Explicit
+  type arguments override inference; missing/ambiguous type arguments and
+  conflicting inferred types are compile errors.
+- Functions are **monomorphized**: each concrete type combination gets one
+  specialized LLVM function with a deterministic mangled name
+  (`$fn$identity$g$int`), repeated/duplicate instantiations are deduplicated,
+  and there is no runtime type-erasure or dispatch overhead. Normal recursive
+  calls are allowed; growing cyclic instantiations are rejected with a chain
+  showing the cycle.
+- Generic bodies are type-checked and code-generated per concrete
+  instantiation, so Copy/move/borrow/clone/drop rules (`string`, classes,
+  collections, custom `Drop` hooks) apply to the concrete type. Errors in a
+  generic body report the generic definition line and the call/instantiation
+  line.
+- Generic functions work across imported user libraries, including generics
+  that call other generic/non-generic functions and use library-internal
+  classes. Generic methods, `interface`/`where` constraints, and stdlib
+  migration are the remaining Pillar 2 batches (2D–2E).
+
+#### Generic classes (v0.18, Pillar 2B)
+
+```text
+class Box<T> {
+    T value;
+    T get() { return value; }
+    Box<T> replace(T next) { return Box<T>(next); }
+}
+
+class Pair<K, V> {
+    K first;
+    V second;
+}
+
+class Outer<T> {
+    Box<T> inner;               // generic class fields and nested generics
+}
+
+int main() {
+    Box<int> a = Box<int>(5);    // explicit class type arguments
+    Box<int> b = Box(7);         // inferred from constructor argument
+    Pair<int, string> p = Pair(1, "x");
+    Box<Box<int>> nested = Box(Box(9));
+    return a.get() + b.get() + p.first + nested.get().get();
+}
+```
+
+- Generic classes use `class Name<T, U> { ... }` syntax; type parameters may
+  appear in fields, method parameters/returns, locals, fixed arrays,
+  collections, references, and nested generic types such as `Box<Box<int>>`
+  or `list<Box<int>>`. Generic class types work in variables, function
+  signatures, class fields, parameters, returns, and constructors.
+- Constructors accept explicit type arguments (`Box<int>(5)`) or infer them
+  from field arguments (`Box(7)`, `Pair(1, "x")`, `Box(Box(9))`) when
+  unambiguous; explicit arguments override inference. Missing/conflicting
+  inference, wrong type-argument arity, unknown type arguments, and bare
+  generic class types are rejected with definition/use line diagnostics.
+- Each concrete specialization is a separate **monomorphized** LLVM class with
+  deterministic mangled methods (`Box$g$int.get`), deduplicated across uses
+  and including fields, constructors, methods, nested generic fields, and
+  cross-module library-internal generic classes. Copy/move/borrow/clone/drop
+  and lifecycle-trait validation (`Copy`, `Clone`, `Drop`) are instantiated per
+  concrete type: e.g. `Box<int>` can implement `Copy`, while `Box<string>`
+  fails Copy validation; custom `Box<T> clone()` and `Drop` hooks work with
+  `MALLOC_CHECK_=3`-clean native builds.
+- Direct self-referential value fields and growing recursive generic class
+  instantiations are rejected as cyclic generic class instantiations.
 
 ### Libraries
 
@@ -773,9 +869,12 @@ member/index access in v0.10; local references/scoped borrow checking in v0.12;
 partial moves/loop move precision in v0.13; keyword `ref`/`rw ref` syntax with
 `.kav`-only files in v0.14; and returned references/lifetimes plus custom
 Copy/Clone/Drop lifecycle traits in v0.16. Still open: generic traits/interfaces
-and generics (Pillar 2), contracts (`pre`/`post`), `optional`/`expected`,
+and generic classes/constraints (Pillar 2), contracts (`pre`/`post`), `optional`/`expected`,
 `consteval`, exporting classes from libraries, JS-style `export`/`from`/`as`
-imports, maps/sets iteration syntax, and a larger standard library. Standalone
+imports, maps/sets iteration syntax, and a larger standard library. Generic
+functions (Pillar 2A) were added in v0.17 and generic classes/constructors/
+methods (Pillar 2B) in v0.18; generic methods, interfaces/constraints, and
+stdlib migration (Pillar 2D–2E) remain open. Standalone
 native executables, the LLVM IR optimization pipeline, and the first C++/Rust
 benchmark suite are implemented; further optimizations, cross-compilation/static
 linking, and memory-heavy benchmarks remain open.
@@ -794,7 +893,8 @@ src/kavon/
   lexer.py             source text -> tokens
   parser.py            tokens -> AST
   ast_nodes.py         AST node definitions
-  typesys.py           types, builtin module metadata, numeric helpers
+  typesys.py           types, builtin module metadata, numeric helpers, type mangling
+  generics.py          generic type substitution and AST rewriting helpers
   loader.py            root file + user library loading and import resolution
   typechecker.py       type checking, semantic checks, constant evaluation
   codegen.py           checked compilation -> LLVM IR
@@ -807,7 +907,7 @@ src/kavon/
   (src/mylang/ is a legacy compatibility shim for the old package/CLI name)
 basics.kav              demo of the basics + libraries
 tour.kav                end-to-end tour of current features
-showcase.kav            v0.16-style program using ownership, borrows, classes, collections, chains
+showcase.kav            v0.18-style program using ownership, borrows, classes, collections, chains
 demo/                  working multi-file Library Management CLI using all current features
 example.kav             v0.1-style example
 TODO.md                detailed remaining-work checklist with sub-todos

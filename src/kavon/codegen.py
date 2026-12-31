@@ -189,9 +189,15 @@ class Codegen:
                 lang_type.length,
             )
         if isinstance(lang_type, ClassType):
-            if "." in lang_type.name:
-                return lang_type
-            return ClassType(self._class_name(unit, lang_type.name))
+            type_args = tuple(
+                self._resolve_unit_type(unit, arg)
+                for arg in lang_type.type_args
+            )
+            if "." in lang_type.name or "$g$" in lang_type.name:
+                return ClassType(lang_type.name, type_args)
+            return ClassType(
+                self._class_name(unit, lang_type.name), type_args
+            )
         if isinstance(lang_type, ListType):
             return ListType(self._resolve_unit_type(unit, lang_type.element))
         if isinstance(lang_type, MapType):
@@ -212,7 +218,7 @@ class Codegen:
     def _normalize_ast_types(self, units: Sequence[ModuleUnit]) -> None:
         for unit in units:
             for item in unit.program.items:
-                if isinstance(item, Function):
+                if isinstance(item, Function) and not item.type_params:
                     item.return_type = self._resolve_unit_type(
                         unit, item.return_type
                     )
@@ -220,7 +226,7 @@ class Codegen:
                         param.var_type = self._resolve_unit_type(
                             unit, param.var_type
                         )
-                elif isinstance(item, ClassDecl):
+                elif isinstance(item, ClassDecl) and not item.type_params:
                     for field in item.fields:
                         field.var_type = self._resolve_unit_type(
                             unit, field.var_type
@@ -241,42 +247,89 @@ class Codegen:
         method_decls: dict[int, ir.Function] = {}
         self._normalize_ast_types(units)
 
+        class_decls: dict[str, ClassDecl] = {}
         for unit in units:
             for item in unit.program.items:
-                if isinstance(item, ClassDecl):
-                    traits = frozenset(item.traits)
-                    has_custom_clone = "Clone" in traits and any(
-                        method.name == "clone" for method in item.methods
-                    )
-                    has_custom_drop = "Drop" in traits and any(
-                        method.name == "drop" for method in item.methods
-                    )
-                    elements = [
-                        self._ir_type(field.var_type) for field in item.fields
-                    ]
-                    alive_index = None
-                    if has_custom_drop:
-                        alive_index = len(elements)
-                        elements.append(I8)
-                    struct_type = ir.LiteralStructType(elements)
-                    canonical = self._class_name(unit, item.name)
-                    self.classes[canonical] = CodegenClass(
-                        name=canonical,
-                        struct_type=struct_type,
-                        field_indices={
-                            field.name: index
-                            for index, field in enumerate(item.fields)
-                        },
-                        field_types=[field.var_type for field in item.fields],
-                        traits=traits,
-                        has_custom_clone=has_custom_clone,
-                        has_custom_drop=has_custom_drop,
-                        alive_index=alive_index,
-                    )
+                if isinstance(item, ClassDecl) and not item.type_params:
+                    class_decls[self._class_name(unit, item.name)] = item
+        for instance in compilation.generic_class_instances:
+            class_decls[instance.codegen_name] = instance.declaration
+
+        building: set[str] = set()
+
+        def ensure_class_type(lang_type: LangType) -> None:
+            if isinstance(lang_type, ClassType):
+                ensure_class(lang_type.name)
+                return
+            if isinstance(lang_type, RefType):
+                ensure_class_type(lang_type.target)
+                return
+            if isinstance(lang_type, ArrayType):
+                ensure_class_type(lang_type.element)
+                return
+            if isinstance(
+                lang_type,
+                (ListType, MapType, SetType, StackType, QueueType, ObjectType),
+            ):
+                if isinstance(lang_type, MapType):
+                    ensure_class_type(lang_type.key)
+                    ensure_class_type(lang_type.value_type)
+                elif isinstance(lang_type, ObjectType):
+                    ensure_class_type(lang_type.value_type)
+                else:
+                    ensure_class_type(lang_type.element)
+
+        def ensure_class(canonical: str) -> None:
+            if canonical in self.classes:
+                return
+            if canonical in building:
+                raise RuntimeError(
+                    f"internal compiler error: cyclic class layout '{canonical}'"
+                )
+            declaration = class_decls.get(canonical)
+            if declaration is None:
+                raise RuntimeError(
+                    f"internal compiler error: unknown class '{canonical}'"
+                )
+            building.add(canonical)
+            for field in declaration.fields:
+                ensure_class_type(field.var_type)
+            traits = frozenset(declaration.traits)
+            has_custom_clone = "Clone" in traits and any(
+                method.name == "clone" for method in declaration.methods
+            )
+            has_custom_drop = "Drop" in traits and any(
+                method.name == "drop" for method in declaration.methods
+            )
+            elements = [
+                self._ir_type(field.var_type) for field in declaration.fields
+            ]
+            alive_index = None
+            if has_custom_drop:
+                alive_index = len(elements)
+                elements.append(I8)
+            struct_type = ir.LiteralStructType(elements)
+            self.classes[canonical] = CodegenClass(
+                name=canonical,
+                struct_type=struct_type,
+                field_indices={
+                    field.name: index
+                    for index, field in enumerate(declaration.fields)
+                },
+                field_types=[field.var_type for field in declaration.fields],
+                traits=traits,
+                has_custom_clone=has_custom_clone,
+                has_custom_drop=has_custom_drop,
+                alive_index=alive_index,
+            )
+            building.remove(canonical)
+
+        for canonical in list(class_decls):
+            ensure_class(canonical)
 
         for unit in units:
             for item in unit.program.items:
-                if isinstance(item, Function):
+                if isinstance(item, Function) and not item.type_params:
                     ftype = ir.FunctionType(
                         self._ir_type(item.return_type),
                         [self._param_ir_type(param.var_type) for param in item.params],
@@ -286,39 +339,53 @@ class Codegen:
                     self.functions[name] = func
                     function_decls[id(item)] = func
 
-        for unit in units:
-            for item in unit.program.items:
-                if isinstance(item, ClassDecl):
-                    canonical = self._class_name(unit, item.name)
-                    struct_ptr = ir.PointerType(self.classes[canonical].struct_type)
-                    for method in item.methods:
-                        ftype = ir.FunctionType(
-                            self._ir_type(method.return_type),
-                            [struct_ptr]
-                            + [
-                                self._param_ir_type(param.var_type)
-                                for param in method.params
-                            ],
-                        )
-                        func = ir.Function(
-                            self.module, ftype, name=f"{canonical}.{method.name}"
-                        )
-                        self.methods[(canonical, method.name)] = func
-                        method_decls[id(method)] = func
+        for instance in compilation.generic_instances:
+            function = instance.function
+            ftype = ir.FunctionType(
+                self._ir_type(function.return_type),
+                [
+                    self._param_ir_type(param.var_type)
+                    for param in function.params
+                ],
+            )
+            func = ir.Function(
+                self.module, ftype, name=instance.codegen_name
+            )
+            self.functions[instance.codegen_name] = func
+            function_decls[id(function)] = func
+
+        for canonical, declaration in class_decls.items():
+            struct_ptr = ir.PointerType(self.classes[canonical].struct_type)
+            for method in declaration.methods:
+                ftype = ir.FunctionType(
+                    self._ir_type(method.return_type),
+                    [struct_ptr]
+                    + [
+                        self._param_ir_type(param.var_type)
+                        for param in method.params
+                    ],
+                )
+                func = ir.Function(
+                    self.module, ftype, name=f"{canonical}.{method.name}"
+                )
+                self.methods[(canonical, method.name)] = func
+                method_decls[id(method)] = func
 
         for unit in units:
             for item in unit.program.items:
-                if isinstance(item, Function):
+                if isinstance(item, Function) and not item.type_params:
                     self._emit_function(item, function_decls[id(item)])
 
-        for unit in units:
-            for item in unit.program.items:
-                if isinstance(item, ClassDecl):
-                    canonical = self._class_name(unit, item.name)
-                    for method in item.methods:
-                        self._emit_method(
-                            canonical, method, method_decls[id(method)]
-                        )
+        for instance in compilation.generic_instances:
+            self._emit_function(
+                instance.function, function_decls[id(instance.function)]
+            )
+
+        for canonical, declaration in class_decls.items():
+            for method in declaration.methods:
+                self._emit_method(
+                    canonical, method, method_decls[id(method)]
+                )
 
         return str(self.module)
 

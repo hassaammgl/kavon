@@ -1,6 +1,6 @@
 # TODO — Remaining Work
 
-> Status: **Kavon v0.16.0** — 656 tests passing. Plan and approved decisions live in
+> Status: **Kavon v0.18.0** — 688 tests passing. Plan and approved decisions live in
 > [`PLAN.md`](PLAN.md); benchmark details live in [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md).
 >
 > Legend: `[ ]` pending, `[~]` partially done, `[x]` done, **Decision** = ask the user and get
@@ -59,7 +59,14 @@
 - [ ] Borrow-checker test matrix/property tests/fuzzing; ASAN/UBSAN/valgrind/glibc double-free/leak checks on native binaries for strings/collections/classes/arrays/partial moves/refs.
 - [ ] Ensure all previous tests pass after each sub-batch; update docs/PLAN/TODO status; do not start next sub-batch until current sub-batch is complete and verified.
 
-### Pillar 2 — Proper generics before specialized containers
+### Pillar 2 — Proper generics before specialized containers (split into sequential sub-batches)
+
+> Do **not** implement Pillar 2 all at once. Each sub-batch below must be
+> parsed, type-checked, monomorphized, tested, and documented separately before
+> starting the next. Generic functions land first, then classes, interfaces and
+> constraints, inference/method hardening, and finally the standard-library
+> migration.
+
 - [x] **Approved generics/interface syntax decisions (v0.16 planning):**
   - Generic class syntax: `class Box<T> { ... }`; multiple params `class Pair<K, V>`.
   - Generic function/method syntax (TypeScript/return-type-first style): `T identity<T>(T value) { ... }`; generic method `U convert<U>(U extra)`.
@@ -67,10 +74,34 @@
   - Constraints: `where` clause after parameters (before `{`): `T combine<T>(T a, T b) where T: Copy, Ordered { ... }`, `class Cache<K, V> where K: Equatable, V: Clone { ... }`.
   - Custom traits/interfaces: keyword `interface` with body-less method signatures (`interface Printable { int show(); }`); classes use existing `implements` clause (`class Box<T> implements Printable where T: Clone`).
   - Built-in capability constraints initially: `Copy`, `Clone`, `Drop`; proposed standard capabilities `Equatable`, `Ordered`, `Numeric`, `Printable` plus user-defined interfaces. Interface methods are checked structurally against implementing class methods. Monomorphization: one specialized LLVM function/class per concrete type combination, duplicate instantiations deduplicated, recursive/cyclic instantiations rejected, no runtime type erasure.
-- [ ] **Language-level generics/constraints (§3):** generic functions and classes/structs, constraint syntax, generic methods if approved, ownership/Copy/move/borrow/clone/drop instantiated per concrete type.
-- [ ] **Type inference + monomorphization:** infer type arguments where approved, explicit type args, deduplicate instantiations, recursion/instantiation-cycle diagnostics, mangled specialized LLVM names/functions with no type-erasure/dispatch overhead.
-- [ ] **Migrate stdlib/collections to generics:** stop adding compiler-backed special cases; make `list`/`map`/`set`/`stack`/`queue`/`object` and collection algorithms expressible generically; keep only true intrinsics (§3.5, §5.2.1).
-- [ ] **Tests:** multiple instantiations, nested generics, satisfied/violated constraints, duplicate instantiations, recursion, ownership inside generics, diagnostics with definition + instantiation location.
+
+#### Pillar 2A — Generic functions + monomorphization core (completed v0.17)
+- [x] **Design/parser/AST:** generic function declarations `T identity<T>(T value)` with one or more type parameters; type-parameter references in parameter, return, local, array, collection, reference, and returned-reference types; explicit call type arguments `identity<int>(5)` and `module.identity<int>(5)` parsed as speculative type-arg lists before `(`; `Function.type_params`, `Call.type_args`, `MemberCall.type_args` added. Constraint `where` clauses and interface syntax remain 2C; generic methods remain 2D.
+- [x] **Type checker:** generic type-parameter environments; instantiate function bodies per concrete type argument by deep-copying and substituting the declaration (`generics.py`); infer type arguments from arguments (including collection literals/nested patterns) when unambiguous and reject missing/conflicting inference; explicit type arguments override inference; reject wrong type argument/argument arity, unknown type arguments, and type args on non-generic functions/classes/methods; instantiate Copy/move/borrow/clone/drop rules per concrete type (string/class/collection/custom Drop tested); support generic ref parameters and `ref<a> T` returned-reference lifetimes.
+- [x] **Monomorphization/codegen:** instantiation cache keyed by module + function + concrete type tuple; deterministic mangled specialized LLVM function names (`$fn$name$g$type` / `module.name$g$type` via `mangle_type`); deduplicate identical instantiations across call sites; normal recursion allowed while growing cyclic instantiations are rejected with cycle chain; cross-module generic functions, generic-to-generic calls, and library-internal classes/constants work; no runtime type erasure or dispatch overhead; LLVM verified and native build checked with `MALLOC_CHECK_=3`.
+- [x] **Tests/docs:** added `tests/test_generics.py` (15 tests) covering parser AST, explicit/inferred calls, explicit override, multiple type parameters, per-type body checking, locals/arrays/collections/refs/classes/clone, collection literal inference, instantiation-specific ownership errors, returned-reference lifetimes, generic-to-generic/recursion, dedup IR, native Drop-hook cleanup, cross-module libraries, definition + instantiation diagnostics, non-generic type-arg rejection, and cycle rejection; README/PLAN/TODO updated; full suite 671 passing.
+
+#### Pillar 2B — Generic classes/structs, constructors, and methods (completed v0.18)
+- [x] **Parser/AST:** generic class declarations `class Box<T> { ... }`, `class Pair<K, V> { ... }` (`ClassDecl.type_params`); generic class types parsed in variables, fields, parameters, returns, references, collection element types, type arguments, and nested forms (`Box<Box<int>>`, `list<Box<int>>`); constructor type arguments `Box<int>(5)` parsed via call type args; `ClassType.type_args` added for friendly display (`Box<int>`) while canonical specialized names stay deterministic.
+- [x] **Type checker/ownership:** raw generic class collection/structural validation with type-parameter-preserving canonicalization; explicit `Box<int>(5)` and inferred `Box(7)`/`Pair(1, "x")` construction from field patterns (including nested generic/collection patterns); per-instantiation field type canonicalization and method signature/body checking; ownership/Copy/move/borrow/clone/drop and lifecycle-trait validation per concrete type (`Box<int>` Copy works, `Box<string>` Copy rejected; derived/custom `Box<T> clone()` and `Drop` hooks work); generic class methods support self constructors, locals, fixed arrays, refs/returned refs, generic-function calls, and `ref` parameters; reject wrong type-arg arity, unknown/bare/non-generic types, failed inference, and recursive/cyclic class instantiations with definition + use line diagnostics; cross-module library-internal generic classes work.
+- [x] **Codegen:** specialized LLVM class struct layouts and methods with deterministic canonical names (`Box$g$int`, methods `Box$g$int.get`); dependency-ordered class layout registration for nested/specialized class fields; constructor/method/drop/clone dispatch resolves through specialized class keys; generic class instances appended before method bodies to preserve layout dependency order; deduplicate class/method instantiations; no runtime erasure; LLVM verified and native `-O2` build with `MALLOC_CHECK_=3` clean.
+- [x] **Tests/docs:** added `tests/test_generic_classes.py` (17 tests) covering parser AST, explicit/inferred constructors, multiple/nested generic classes, methods/self constructors/local arrays/refs/returned refs, strings/collections/class type arguments, generic function interop, inference missing/conflict diagnostics, wrong/bare/non-generic type args, field/method errors with definition + use sites, per-instantiation Copy validation, derived/custom Clone and move semantics, native Drop cleanup, LLVM dedup, cross-module library classes, and direct/growing cyclic instantiation rejection; README/PLAN/TODO updated; full suite 688 passing.
+
+#### Pillar 2C — Interfaces, traits, and constraints
+- [ ] **Design/parser/AST:** `interface Name { returnType method(params); ... }` body-less method signatures; `implements` on classes (including generic classes) alongside existing built-in lifecycle markers; `where` clauses after type/parameter lists before `{` on generic functions/classes/methods, e.g. `where T: Copy, Ordered`; multiple constraints per type parameter; reject unknown/duplicate interfaces or capabilities with clear errors.
+- [ ] **Type checker/semantics:** structural conformance of implementing class methods against interface signatures (name, parameters, return type, receiver mutability/ownership); built-in capability constraints `Copy`, `Clone`, `Drop`, plus standard capabilities `Equatable`, `Ordered`, `Numeric`, `Printable` with defined required operators/methods; check every constrained operation used in a generic body and report missing capability/method with generic definition + instantiation site; constraint checking on generic classes/methods and interface-typed capability use stays static/monomorphized (no runtime dispatch in this pillar).
+- [ ] **Codegen:** monomorphized static dispatch through concrete implementing methods for interface-constrained generic code; no vtable/type-erasure overhead; verify ownership/drop/clone behavior through interface-constrained generic functions/classes.
+- [ ] **Tests/docs:** satisfied/violated constraints (built-in, standard, user-defined), structural interface checks, missing-method/wrong-signature diagnostics with definition + instantiation locations, nested generic constrained code, ownership inside constrained generics, and LLVM/native verification; update docs and run full suite.
+
+#### Pillar 2D — Generic methods, inference edge cases, and instantiation hardening
+- [ ] **Generic methods:** `U convert<U>(U extra)` on generic and non-generic classes, explicit `obj.convert<int>(...)` and unambiguous inference, type-parameter scoping/shadowing rules, and method constraints from 2C (`where` clauses on methods).
+- [ ] **Inference and diagnostics hardening:** infer type arguments across nested generic calls, class constructor calls, and return/assignment contexts where unambiguous; explicit arguments override inference; clear "cannot infer type argument" diagnostics; deterministic dedup across functions/classes/methods and modules; recursion/instantiation-cycle diagnostics showing the instantiation chain; reject unsupported partial/invalid type-argument lists clearly.
+- [ ] **Tests/docs:** generic methods on generic/non-generic classes, inference/ambiguity/override cases, nested inference, cross-module and duplicate instantiation checks, recursion/cycle chains, ownership and lifecycle traits through generic methods, diagnostics with definition + instantiation locations; update docs and run full suite.
+
+#### Pillar 2E — Migrate standard library/collections to generics
+- [ ] **Generics-based stdlib/collections:** stop adding compiler-backed special cases; make `list`/`map`/`set`/`stack`/`queue`/`object` and collection algorithms expressible as generic Kavon code (or thin generic wrappers over true intrinsics), preserving existing public APIs, ownership/drop/clone/borrow behavior, bounds/empty/missing-key diagnostics, and all existing tests.
+- [ ] **Intrinsic boundary:** keep only true runtime primitives/compiler intrinsics (allocation/free, memory copy, hash primitives, LLVM/libm/C runtime calls), document each one, and move user-facing collection behavior out of compiler special cases where generics allow.
+- [ ] **Tests/docs/benchmarks:** generic collection instantiation tests, before/after behavior and benchmark comparison, README/PLAN/TODO and stdlib docs updated, full suite passing; no regressions in native builds or memory-safety checks.
 
 ### Pillar 3 — Complete collections, iterators, and algorithms
 - [ ] **Missing containers after generics:** linked list, deque, priority queue / binary heap, tree containers (BST/AVL/red-black or general tree/map/set), with ownership/drop/clone and empty/out-of-range errors.
@@ -214,42 +245,48 @@
 
 ## 3. Templates / generics with constraints — Step 6
 
-### 3.1 Design and syntax (**Decision**)
+> **Implementation is batched under Pillar 2A–2E above; each sub-batch is the
+> source of truth for its scope and must finish with tests/docs before the next
+> starts.** Syntax decisions below are resolved (v0.16 planning); 2A generic
+> functions/monomorphization completed v0.17 and 2B generic classes completed
+> v0.18; interface/constraint and method batches plus stdlib migration remain.
 
-- [ ] Decide generic declaration syntax (C++-style `template<...>` vs Rust/Java-style type parameters vs JS-like).
-- [ ] Decide constraint syntax (interfaces/traits/concepts-like) and which operations can be constrained:
-  - [ ] numeric operators, comparison, Copy/Clone, Drop, borrow-compatible calls, methods.
-- [ ] Decide how type arguments are supplied: explicit `f<int>(x)` vs inferred from arguments vs both.
-- [ ] Decide whether generic classes/structs and generic library functions/classes are in scope together.
-- [ ] Decide instantiation diagnostics: show generic definition line + instantiation site.
+### 3.1 Design and syntax (**Decision** — resolved v0.16)
 
-### 3.2 Parser and AST
+- [x] Generic declaration syntax: `T identity<T>(T value)`, `class Box<T>`, `class Pair<K, V>`, generic method `U convert<U>(U extra)`.
+- [x] Constraint syntax: `where T: Copy, Ordered` after type/parameter lists before `{`; built-in capabilities `Copy`/`Clone`/`Drop`, standard capabilities `Equatable`/`Ordered`/`Numeric`/`Printable`, and user-defined `interface` names.
+- [x] Operations constrainable: numeric operators, comparison, Copy/Clone/Drop, borrow-compatible calls, methods.
+- [x] Type arguments supplied both ways: explicit `f<int>(x)`/`Box<int>(5)` and inference `f(x)`/`Box(5)` when unambiguous; explicit overrides inference.
+- [x] Generic functions and generic classes/structs both in scope (generic methods in 2D).
+- [x] Instantiation diagnostics show generic definition line + instantiation site.
 
-- [ ] Generic function declarations, generic class declarations, type-parameter references in types.
-- [ ] Constraint clauses, explicit type-argument lists in expressions/types, inference where approved.
-- [ ] Monomorphized instantiation table/AST per concrete type.
+### 3.2 Parser and AST (Pillar 2A–2D)
 
-### 3.3 Type checker
+- [~] 2A done (v0.17): generic function declarations, type-parameter references in types, explicit type args (including module-qualified calls), inference. 2B done (v0.18): generic class declarations, nested/flat generic class types, explicit/inferred constructor type args. 2C/2D pending: interfaces/constraints/generic methods.
+- [ ] Constraint clauses, explicit type-argument lists in expressions/types, inference where approved — 2A/2C/2D.
+- [ ] Monomorphized instantiation table/AST per concrete type — 2A/2B.
 
-- [ ] Generic parameter environments; resolve type parameters in fields, params, returns, locals.
-- [ ] Constraint checking for every operation used in a generic body; clear missing-constraint errors.
-- [ ] Instantiate per concrete type combination; catch recursion/instantiation cycles; deduplicate instances.
-- [ ] Ownership/Copy/move/borrow/clone rules instantiated for each concrete type.
-- [ ] Generic methods and generic class methods if approved.
-- [ ] Tests: generic functions, classes, nested generic instantiations, constraints satisfied/violated, duplicate instantiations, recursion, ownership inside generics.
+### 3.3 Type checker (Pillar 2A–2D)
 
-### 3.4 Codegen
+- [~] 2A done (v0.17): generic parameter environments for functions; params/returns/locals/arrays/collections/refs. 2B done (v0.18): generic class fields/constructors/methods instantiated per concrete type with per-instantiation ownership/lifecycle validation.
+- [ ] Constraint checking for every operation used in a generic body; clear missing-constraint errors — 2C.
+- [ ] Instantiate per concrete type combination; catch recursion/instantiation cycles; deduplicate instances — 2A/2B/2D.
+- [ ] Ownership/Copy/move/borrow/clone rules instantiated for each concrete type — 2A/2B.
+- [ ] Generic methods and generic class methods — 2D.
+- [~] 2A tests done (`tests/test_generics.py`, 15); 2B tests done (`tests/test_generic_classes.py`, 17); 2C–2D pending for interfaces/constraints/generic methods.
 
-- [ ] Generate specialized LLVM functions/classes with mangled unique names per concrete type.
-- [ ] Correct aggregate layout, field access, drop/clone functions per instantiation.
-- [ ] No runtime type-erasure/dispatch overhead.
-- [ ] Verify native `-O2/-O3` builds and IR validity.
+### 3.4 Codegen (Pillar 2A–2D)
 
-### 3.5 Pure `.kav` standard library migration
+- [~] 2A done (v0.17): specialized LLVM functions with deterministic mangled unique names + dedup. 2B done (v0.18): specialized LLVM classes/struct layouts/constructors/methods/drop/clone hooks with dedup and dependency ordering.
+- [ ] Correct aggregate layout, field access, drop/clone functions per instantiation — 2B.
+- [ ] Static monomorphized interface-constrained dispatch and no runtime type-erasure/dispatch overhead — 2C/2D.
+- [~] 2A–2B verified: LLVM IR and native `-O2` builds with `MALLOC_CHECK_=3`; continue in 2C–2E.
 
-- [ ] Replace compiler-backed math/string helpers with generic `.kav` stdlib where language features allow.
+### 3.5 Pure `.kav` standard library migration (Pillar 2E)
+
+- [ ] Replace compiler-backed math/string/collection helpers with generic `.kav` stdlib where language features allow.
 - [ ] Keep only true intrinsics (e.g. LLVM sqrt/libm calls, C I/O) in a small internal layer.
-- [ ] Preserve existing API names (`math.abs`, `string.concat`, etc.) and tests.
+- [ ] Preserve existing API names (`math.abs`, `string.concat`, collection APIs, etc.) and tests.
 - [ ] Benchmark before/after migration.
 
 ---
@@ -603,7 +640,7 @@ namespace imports stay supported for backward compatibility.
 ## 12. Suggested implementation order (review-aligned)
 
 1. **Complete memory safety** — local references/lifetimes, returned references, partial moves, custom Copy/Clone/Drop, borrow tests/sanitizers.
-2. **Proper generics** — generic functions/classes, constraints, type inference, monomorphization, stdlib migration.
+2. Pillar 2 — proper generics: 2A generic functions/monomorphization core (completed v0.17), 2B generic classes/constructors/methods (completed v0.18), 2C interfaces/traits/constraints, 2D generic methods/inference hardening, 2E stdlib/collections migration.
 3. **Complete collections** — deque/linked list/priority queue/tree, map/set iteration, iterators, sorting/searching/filtering algorithms, hash table improvements.
 4. **Error handling** — `optional<T>`/`expected<T, E>`, propagation, migration of parsing/file/API failures.
 5. **Systems capabilities** — file I/O, `io.input_line`/conversions, `extern "C"` + system libs, JS-style `export`/`from`/`as` modules + exported classes, raw memory/allocators/syscalls, inline asm, concurrency, cross-compilation/platform support.

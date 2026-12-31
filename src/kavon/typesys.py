@@ -32,9 +32,14 @@ class ArrayType:
 @dataclass(frozen=True, slots=True)
 class ClassType:
     name: str
+    type_args: tuple[LangType, ...] = ()
 
     @property
     def value(self) -> str:
+        if self.type_args:
+            base = self.name.split("$g$", 1)[0]
+            rendered = ", ".join(arg.value for arg in self.type_args)
+            return f"{base}<{rendered}>"
         return self.name
 
 
@@ -177,6 +182,63 @@ INT_BOUNDS = {
     Type.INT: (-(2**31), 2**31 - 1),
     Type.INT_64: (-(2**63), 2**63 - 1),
 }
+
+
+def mangle_type(lang_type: LangType) -> str:
+    """Return a deterministic identifier-safe encoding of a concrete type."""
+    if isinstance(lang_type, Type):
+        return lang_type.value
+    if isinstance(lang_type, ClassType):
+        escaped = "".join(
+            char
+            if char.isalnum()
+            else "_d"
+            if char == "."
+            else "_u"
+            if char == "_"
+            else f"_x{ord(char):x}_"
+            for char in lang_type.name
+        )
+        return f"c{len(lang_type.name)}_{escaped}"
+    if isinstance(lang_type, ArrayType):
+        length = "dyn" if lang_type.length is None else str(lang_type.length)
+        return f"a{length}_{mangle_type(lang_type.element)}"
+    if isinstance(lang_type, ListType):
+        return f"l_{mangle_type(lang_type.element)}"
+    if isinstance(lang_type, MapType):
+        return f"m_{mangle_type(lang_type.key)}_{mangle_type(lang_type.value_type)}"
+    if isinstance(lang_type, SetType):
+        return f"s_{mangle_type(lang_type.element)}"
+    if isinstance(lang_type, StackType):
+        return f"st_{mangle_type(lang_type.element)}"
+    if isinstance(lang_type, QueueType):
+        return f"q_{mangle_type(lang_type.element)}"
+    if isinstance(lang_type, ObjectType):
+        return f"o_{mangle_type(lang_type.value_type)}"
+    if isinstance(lang_type, RefType):
+        prefix = "rwref" if lang_type.mutable else "ref"
+        lifetime = f"_{lang_type.lifetime}" if lang_type.lifetime is not None else ""
+        return f"{prefix}{lifetime}_{mangle_type(lang_type.target)}"
+    raise ValueError(f"cannot mangle type: {lang_type!r}")
+
+
+def generic_class_codegen_name(
+    module_name: str, name: str, concrete_types: tuple[LangType, ...]
+) -> str:
+    base = f"{module_name}.{name}" if module_name else name
+    suffix = "__".join(mangle_type(lang_type) for lang_type in concrete_types)
+    return f"{base}$g${suffix}"
+
+
+def generic_function_codegen_name(
+    module_name: str, name: str, concrete_types: tuple[LangType, ...]
+) -> str:
+    if module_name:
+        base = f"{module_name}.{name}"
+    else:
+        base = "main" if name == "main" else f"$fn${name}"
+    suffix = "__".join(mangle_type(lang_type) for lang_type in concrete_types)
+    return f"{base}$g${suffix}"
 
 
 def wrap_int(value: int, var_type: Type) -> int:

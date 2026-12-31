@@ -139,18 +139,36 @@ class Parser:
             and self.current.text in COLLECTION_TYPE_KEYWORDS
         )
 
+    def _parse_named_type_args(self) -> tuple[LangType, ...]:
+        """Parse ``<T, U>`` after an already-consumed class/type name."""
+        if not self._accept("<"):
+            return ()
+        if self._accept(">"):
+            self._error("expected a type argument")
+        args = [self._parse_type_argument()]
+        while self._accept(","):
+            args.append(self._parse_type_argument())
+        self._expect(">")
+        return tuple(args)
+
     def _parse_type_argument(self) -> LangType:
-        """Parse a type inside a generic collection's angle brackets."""
+        """Parse a type inside generic angle brackets."""
         token = self.current
         if token.kind is TokenKind.KEYWORD and token.text in TYPE_NAMES:
             self.index += 1
-            return TYPE_NAMES[token.text]
-        if self._is_collection_type_keyword():
-            return self._parse_collection_type()
-        if token.kind is TokenKind.NAME:
+            base: LangType = TYPE_NAMES[token.text]
+        elif self._is_collection_type_keyword():
+            base = self._parse_collection_type()
+        elif token.kind is TokenKind.NAME:
             self.index += 1
-            return ClassType(token.text)
-        self._error(f"expected a type, found '{token.text}'")
+            base = ClassType(token.text, self._parse_named_type_args())
+        else:
+            self._error(f"expected a type, found '{token.text}'")
+        while self._is_operator("["):
+            self.index += 1
+            self._expect("]")
+            base = ArrayType(base)
+        return base
 
     def _parse_collection_type(self) -> LangType:
         keyword = self.current.text
@@ -225,11 +243,16 @@ class Parser:
             return base
         if token.kind is TokenKind.NAME:
             self.index += 1
-            if self._is_operator("["):
+            base = ClassType(token.text, self._parse_named_type_args())
+            while self._is_operator("["):
                 self.index += 1
                 self._expect("]")
-                return ArrayType(ClassType(token.text))
-            return ClassType(token.text)
+                base = ArrayType(base)
+            if self.current.kind is not TokenKind.NAME:
+                raise CompileError(
+                    f"expected a type, found '{token.text}'", line=token.line
+                )
+            return base
         self._error(f"expected a type, found '{token.text}'")
 
     def _parse_optional_lifetime(self) -> str | None:
@@ -299,33 +322,19 @@ class Parser:
                 self._expect("]")
                 return ArrayType(collection_type)
             return collection_type
-        if token.kind is TokenKind.NAME and self._peek().kind is TokenKind.NAME:
+        if token.kind is TokenKind.NAME:
             self.index += 1
-            return ClassType(token.text)
-        if (
-            token.kind is TokenKind.NAME
-            and self._peek().kind is TokenKind.OPERATOR
-            and self._peek().text == "["
-            and self._peek(2).kind is TokenKind.OPERATOR
-            and self._peek(2).text == "]"
-        ):
-            self.index += 1
-            self._expect("[")
-            self._expect("]")
-            return ArrayType(ClassType(token.text))
+            base = ClassType(token.text, self._parse_named_type_args())
+            while self._is_operator("["):
+                self.index += 1
+                self._expect("]")
+                base = ArrayType(base)
+            if self.current.kind is not TokenKind.NAME:
+                raise CompileError(
+                    f"expected a type, found '{token.text}'", line=token.line
+                )
+            return base
         self._error(f"expected a type, found '{token.text}'")
-
-    def _is_class_typed_declaration(self) -> bool:
-        return self.current.kind is TokenKind.NAME and self._peek().kind is TokenKind.NAME
-
-    def _is_class_array_declaration(self) -> bool:
-        return (
-            self.current.kind is TokenKind.NAME
-            and self._peek().kind is TokenKind.OPERATOR
-            and self._peek().text == "["
-            and self._peek(2).kind is TokenKind.OPERATOR
-            and self._peek(2).text == "]"
-        )
 
     def _is_type_start(self) -> bool:
         token = self.current
@@ -333,7 +342,16 @@ class Parser:
             token.text in TYPE_NAMES or token.text in COLLECTION_TYPE_KEYWORDS
         ):
             return True
-        return self._is_class_typed_declaration() or self._is_class_array_declaration()
+        if token.kind is not TokenKind.NAME:
+            return False
+        saved = self.index
+        try:
+            self._parse_variable_type()
+            return self.current.kind is TokenKind.NAME
+        except CompileError:
+            return False
+        finally:
+            self.index = saved
 
     def parse_program(self) -> Program:
         items: list[Function | ConstDecl | ClassDecl | Import] = []
@@ -362,10 +380,43 @@ class Parser:
         self._expect(";")
         return Import(name, line)
 
+    def _parse_type_parameters(self) -> tuple[str, ...]:
+        if not self._accept("<"):
+            return ()
+        names: list[str] = []
+        while True:
+            type_param = self._name()
+            if type_param in names:
+                self._error(f"type parameter '{type_param}' listed twice")
+            names.append(type_param)
+            if self._accept(">"):
+                break
+            self._expect(",")
+        return tuple(names)
+
+    def _parse_optional_call_type_args(self) -> list[LangType]:
+        if not self._is_operator("<"):
+            return []
+        saved = self.index
+        try:
+            self.index += 1
+            type_args = [self._parse_type_argument()]
+            while self._accept(","):
+                type_args.append(self._parse_type_argument())
+            self._expect(">")
+            if not self._is_operator("("):
+                self.index = saved
+                return []
+            return type_args
+        except CompileError:
+            self.index = saved
+            return []
+
     def _parse_function(self) -> Function:
         line = self.current.line
         return_type = self._parse_return_type()
         name = self._name()
+        type_params = self._parse_type_parameters()
         self._expect("(")
 
         params: list[Param] = []
@@ -374,12 +425,20 @@ class Parser:
                 self._expect(",")
             params.append(self._parse_param())
 
-        return Function(name, return_type, params, self._parse_block(), line)
+        return Function(
+            name,
+            return_type,
+            params,
+            self._parse_block(),
+            line,
+            type_params,
+        )
 
     def _parse_class(self) -> ClassDecl:
         line = self.current.line
         self._expect("class")
         name = self._name()
+        type_params = self._parse_type_parameters()
         traits: list[str] = []
         if self._accept("implements"):
             while True:
@@ -424,7 +483,9 @@ class Parser:
                 self._expect(";")
                 fields.append(FieldDecl(member_name, member_type, is_rw, member_line))
 
-        return ClassDecl(name, fields, methods, line, tuple(traits))
+        return ClassDecl(
+            name, fields, methods, line, tuple(traits), type_params
+        )
 
     def _parse_const(self, expect_semicolon: bool = True) -> ConstDecl:
         line = self.current.line
@@ -746,22 +807,36 @@ class Parser:
         else:
             name = self._name()
 
+        type_args = self._parse_optional_call_type_args()
         if self._accept("("):
-            expression: Expr = Call(name, self._parse_arguments(), line)
+            expression: Expr = Call(
+                name, self._parse_arguments(), line, type_args=type_args
+            )
         else:
             expression = Variable(name, line)
 
         while True:
             if self._accept("."):
                 member = self._member_name()
+                member_type_args = self._parse_optional_call_type_args()
                 if self._accept("("):
                     arguments = self._parse_arguments()
                     if isinstance(expression, Variable):
                         expression = MemberCall(
-                            expression.name, member, arguments, line
+                            expression.name,
+                            member,
+                            arguments,
+                            line,
+                            type_args=member_type_args,
                         )
                     else:
-                        node = MemberCall("", member, arguments, line)
+                        node = MemberCall(
+                            "",
+                            member,
+                            arguments,
+                            line,
+                            type_args=member_type_args,
+                        )
                         node.receiver = expression
                         expression = node
                 else:
