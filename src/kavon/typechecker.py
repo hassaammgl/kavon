@@ -28,6 +28,7 @@ from .ast_nodes import (
     Function,
     GenericClassInstance,
     GenericInstance,
+    InterfaceDecl,
     If,
     Import,
     IncDec,
@@ -75,6 +76,11 @@ from .typesys import (
     wrap_int,
 )
 from .generics import substitute_ast, substitute_type
+from .generic_support import (
+    GenericMethodInfo,
+    GenericSupportMixin,
+    InterfaceInfo,
+)
 
 ConstValue = int | float | bool | str
 Termination = str | None
@@ -138,6 +144,7 @@ class GenericFunctionInfo:
     kind: str = "function"
     item_index: int = -1
     global_scope: dict[str, Symbol] = field(default_factory=dict)
+    constraints: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -152,6 +159,7 @@ class GenericClassInfo:
     kind: str = "class"
     item_index: int = -1
     global_scope: dict[str, Symbol] = field(default_factory=dict)
+    constraints: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -200,6 +208,8 @@ class ClassInfo:
     line: int = 0
     type_args: tuple[LangType, ...] = ()
     display_name: str | None = None
+    interfaces: frozenset[str] = frozenset()
+    generic_methods: dict[str, GenericMethodInfo] = field(default_factory=dict)
 
 
 INPUT_RETURN_TYPES = {
@@ -221,7 +231,7 @@ def function_codegen_name(module_name: str, name: str) -> str:
     return "main" if name == "main" else f"$fn${name}"
 
 
-class TypeChecker:
+class TypeChecker(GenericSupportMixin):
     def __init__(self, compilation: Compilation) -> None:
         self.compilation = compilation
 
@@ -237,6 +247,10 @@ class TypeChecker:
         self._functions: dict[str, FunctionSignature] = {}
         self._generics: dict[str, GenericFunctionInfo] = {}
         self._generic_classes: dict[str, GenericClassInfo] = {}
+        self._interfaces: dict[str, InterfaceInfo] = {}
+        self._module_interfaces: dict[str, dict[str, InterfaceInfo]] = {}
+        self._all_interfaces: dict[str, InterfaceInfo] = {}
+        self._interface_decls: dict[str, InterfaceDecl] = {}
         self._module_generics: dict[str, dict[str, GenericFunctionInfo]] = {}
         self._module_generic_classes: dict[str, dict[str, GenericClassInfo]] = {}
         self._all_generic_classes: dict[str, GenericClassInfo] = {}
@@ -255,6 +269,9 @@ class TypeChecker:
         self._generic_class_stack: list[
             tuple[tuple[str, str, tuple[LangType, ...]], str]
         ] = []
+        self._generic_method_cache: dict[tuple, object] = {}
+        self._generic_method_stack: list[tuple[tuple, str]] = []
+        self._allow_expected_inference = True
         self._pending_generic_class_checks: list[
             tuple[GenericClassInfo, SpecializedClass, ClassDecl, int]
         ] = []
@@ -1433,6 +1450,7 @@ class TypeChecker:
         self._current_method = None
         self._generics = {}
         self._generic_classes = {}
+        self._collect_interface_declarations(program)
         self._defer_generic_class_bodies = True
         self._pending_generic_class_checks = []
         self._loop_depth = 0
@@ -1485,6 +1503,13 @@ class TypeChecker:
                         "'clone' is a reserved builtin name", line=item.line
                     )
                 function_names.add(item.name)
+            elif isinstance(item, InterfaceDecl):
+                if item.name in class_names or item.name in function_names:
+                    raise CompileError(
+                        f"'{item.name}' is already used as a name",
+                        line=item.line,
+                    )
+                self._check_not_imported(item.name, item.line)
 
         # Collect raw generic classes first so generic and non-generic
         # signatures can resolve ``Box<int>``-style class types.
@@ -1503,6 +1528,8 @@ class TypeChecker:
                 info = self._build_class_info(item, canonical)
                 self._classes[item.name] = info
                 self._all_classes[canonical] = info
+
+        self._finalize_interfaces()
 
         for item in program.items:
             if not isinstance(item, ClassDecl) or item.type_params:
@@ -1528,6 +1555,8 @@ class TypeChecker:
             info.field_index = field_index
             rebuilt_methods: dict[str, MethodInfo] = {}
             for method_decl in item.methods:
+                if method_decl.type_params:
+                    continue
                 return_type = self._canonicalize_type(
                     method_decl.return_type, method_decl.line
                 )
@@ -1559,9 +1588,20 @@ class TypeChecker:
                     ref_return,
                 )
             info.methods = rebuilt_methods
+            self._register_class_generic_methods(
+                info,
+                item,
+                item.type_params,
+                self._module_key,
+                self._current_file,
+                {},
+            )
 
-        for info in self._classes.values():
-            self._validate_class_lifecycle(info)
+        for item in program.items:
+            if isinstance(item, ClassDecl) and not item.type_params:
+                info = self._classes[item.name]
+                self._validate_class_lifecycle(info)
+                self._validate_class_interfaces(info, item)
 
         self._functions = {}
         for item in program.items:
@@ -1609,6 +1649,9 @@ class TypeChecker:
                 self._generics[item.name].global_scope = dict(const_scope)
             elif isinstance(item, ClassDecl) and item.type_params:
                 self._generic_classes[item.name].global_scope = dict(const_scope)
+            elif isinstance(item, ClassDecl) and not item.type_params:
+                for generic_method in self._classes[item.name].generic_methods.values():
+                    generic_method.global_scope = dict(const_scope)
             if isinstance(item, ConstDecl):
                 self._check_not_imported(item.name, item.line)
                 self._current_global_scope = const_scope
@@ -1644,6 +1687,7 @@ class TypeChecker:
         self._module_generic_classes[self._module_key] = dict(
             self._generic_classes
         )
+        self._module_interfaces[self._module_key] = dict(self._interfaces)
         self._module_classes[self._module_key] = dict(self._classes)
         self._module_imports[self._module_key] = set(self._imported_names)
 
@@ -1677,13 +1721,7 @@ class TypeChecker:
                 raise CompileError(
                     "fixed-array fields are not supported yet", line=field.line
                 )
-        for trait in declaration.traits:
-            if trait not in {"Copy", "Clone", "Drop"}:
-                raise CompileError(
-                    f"unknown trait '{trait}'; supported traits are Copy, "
-                    "Clone, and Drop",
-                    line=declaration.line,
-                )
+        self._split_implementations(declaration)
         method_names: set[str] = set()
         for method in declaration.methods:
             if method.name in field_names or method.name in method_names:
@@ -1708,6 +1746,38 @@ class TypeChecker:
         )
         self._generic_classes[declaration.name] = info
         self._all_generic_classes[canonical_base] = info
+        info.constraints = self._normalize_constraints(
+            declaration.constraints,
+            info.type_params,
+            "class",
+            declaration.name,
+            declaration.line,
+        )
+        fields = {field.name: field.var_type for field in declaration.fields}
+        for method in declaration.methods:
+            if not method.type_params:
+                env = dict(fields)
+                for param in method.params:
+                    env[param.name] = param.var_type
+                self._check_generic_body_constraints(
+                    method.body,
+                    env,
+                    set(info.type_params),
+                    info.constraints,
+                    "class",
+                    declaration.name,
+                    declaration.line,
+                    self._current_file,
+                )
+        self._validate_generic_method_declarations(
+            declaration,
+            info.type_params,
+            "class",
+            declaration.name,
+            declaration.line,
+            self._current_file,
+            info.constraints,
+        )
 
     def _build_class_info(
         self, declaration: ClassDecl, canonical_name: str
@@ -1743,17 +1813,13 @@ class TypeChecker:
                 FieldInfo(field.name, field.var_type, field.mutable, field.line)
             )
 
-        for trait in declaration.traits:
-            if trait not in {"Copy", "Clone", "Drop"}:
-                raise CompileError(
-                    f"unknown trait '{trait}'; supported traits are Copy, "
-                    "Clone, and Drop",
-                    line=declaration.line,
-                )
+        lifecycle_traits, interface_names = self._split_implementations(declaration)
         methods: dict[str, MethodInfo] = {}
         for method in declaration.methods:
             if method.name in field_index or method.name in methods:
                 raise CompileError(f"'{method.name}' already declared", line=method.line)
+            if method.type_params:
+                continue
             methods[method.name] = MethodInfo(
                 method.name,
                 method.return_type,
@@ -1767,8 +1833,9 @@ class TypeChecker:
             tuple(fields),
             field_index,
             methods,
-            traits=frozenset(declaration.traits),
+            traits=lifecycle_traits,
             line=declaration.line,
+            interfaces=interface_names,
         )
 
     def _collect_generic_function(
@@ -1796,6 +1863,24 @@ class TypeChecker:
         function.return_type = return_type
         for param, param_type in zip(function.params, param_types):
             param.var_type = param_type
+        constraints = self._normalize_constraints(
+            function.constraints,
+            type_params,
+            "function",
+            function.name,
+            function.line,
+        )
+        env = {param.name: param.var_type for param in function.params}
+        self._check_generic_body_constraints(
+            function.body,
+            env,
+            set(type_params),
+            constraints,
+            "function",
+            function.name,
+            function.line,
+            self._current_file,
+        )
         self._generics[function.name] = GenericFunctionInfo(
             self._module_key,
             function.name,
@@ -1806,6 +1891,7 @@ class TypeChecker:
             function.line,
             self._current_file,
             item_index=item_index,
+            constraints=constraints,
         )
 
     def _check_function(
@@ -1861,6 +1947,8 @@ class TypeChecker:
     ) -> None:
         class_info = self._classes[declaration.name]
         for method in declaration.methods:
+            if method.type_params:
+                continue
             self._check_method(
                 class_info, class_info.methods[method.name], method, global_scope
             )
@@ -2311,7 +2399,14 @@ class TypeChecker:
                     statement, return_type, scope
                 )
                 return "return"
-            actual = self._check_expr(statement.value, scope, expected=return_type)
+            previous_inference = self._allow_expected_inference
+            self._allow_expected_inference = False
+            try:
+                actual = self._check_expr(
+                    statement.value, scope, expected=return_type
+                )
+            finally:
+                self._allow_expected_inference = previous_inference
             if actual != return_type:
                 raise CompileError(
                     f"return type mismatch: expected {return_type.value}, "
@@ -3071,6 +3166,20 @@ class TypeChecker:
                 return self._check_collection_constructor(expression, scope)
             if expression.name == "clone":
                 return self._check_clone_call(expression, scope)
+            if self._current_class is not None:
+                generic_method = self._current_class.generic_methods.get(
+                    expression.name
+                )
+                if generic_method is not None:
+                    return self._check_generic_method_call(
+                        expression,
+                        self._current_class,
+                        generic_method,
+                        scope,
+                        consume,
+                        expected,
+                        self_call=True,
+                    )
             if (
                 self._current_class is not None
                 and expression.name in self._current_class.methods
@@ -3079,12 +3188,18 @@ class TypeChecker:
                     expression, scope, consume
                 )
             if expression.name in self._generic_classes:
-                return self._check_generic_constructor_call(expression, scope)
+                return self._check_generic_constructor_call(
+                    expression, scope, expected
+                )
             if expression.name in self._classes:
                 return self._check_constructor_call(expression, scope)
             if expression.name in self._generics:
                 return self._check_generic_call(
-                    expression, self._generics[expression.name], scope, consume
+                    expression,
+                    self._generics[expression.name],
+                    scope,
+                    consume,
+                    expected=expected,
                 )
             return self._check_function_call(expression, scope, consume)
 
@@ -3093,9 +3208,14 @@ class TypeChecker:
                 raise CompileError(
                     "cannot cast a value to string", line=expression.line
                 )
-            operand_type = self._check_expr(
-                expression.value, scope, expected=expression.target
-            )
+            previous_inference = self._allow_expected_inference
+            self._allow_expected_inference = False
+            try:
+                operand_type = self._check_expr(
+                    expression.value, scope, expected=expression.target
+                )
+            finally:
+                self._allow_expected_inference = previous_inference
             if not isinstance(operand_type, Type) or operand_type is Type.STRING:
                 raise CompileError(
                     f"cannot cast value of type {operand_type.value} to "
@@ -3512,6 +3632,11 @@ class TypeChecker:
         self, expression: Call, scope: dict[str, Symbol], consume: bool = True
     ) -> LangType:
         assert self._current_class is not None
+        if expression.type_args:
+            raise CompileError(
+                f"method '{expression.name}' is not generic",
+                line=expression.line,
+            )
         method = self._current_class.methods[expression.name]
         if expression.name == "drop" and "Drop" in self._current_class.traits:
             raise CompileError(
@@ -4288,6 +4413,7 @@ class TypeChecker:
         inferred: dict[str, LangType],
         arg_index: int,
         line: int,
+        expected_hint: LangType | None = None,
     ) -> None:
         if isinstance(arg, ArrayLiteral) and isinstance(
             pattern, (ListType, SetType, StackType, QueueType)
@@ -4315,7 +4441,9 @@ class TypeChecker:
                     line,
                 )
             return
-        actual = self._check_expr(arg, scope, consume=False)
+        actual = self._check_expr(
+            arg, scope, expected=expected_hint, consume=False
+        )
         self._unify_generic_pattern(
             info, pattern, actual, inferred, arg_index, line
         )
@@ -4327,6 +4455,7 @@ class TypeChecker:
         scope: dict[str, Symbol],
         consume: bool,
         namespace_module: str | None = None,
+        expected: LangType | None = None,
     ) -> LangType:
         line = expression.line
         if len(expression.args) != len(info.param_types):
@@ -4365,11 +4494,33 @@ class TypeChecker:
                 concrete_types.append(canonical)
         else:
             inferred: dict[str, LangType] = {}
+            if (
+                self._allow_expected_inference
+                and expected is not None
+                and not isinstance(expected, RefType)
+            ):
+                self._unify_generic_pattern(
+                    info, info.return_type, expected, inferred, 0, line
+                )
             for index, (arg, pattern) in enumerate(
                 zip(expression.args, info.param_types), start=1
             ):
+                hint = None
+                if inferred:
+                    candidate = substitute_type(pattern, inferred)
+                    if not self._type_contains_param(
+                        candidate, info.type_params
+                    ):
+                        hint = candidate
                 self._infer_generic_argument(
-                    info, pattern, arg, scope, inferred, index, line
+                    info,
+                    pattern,
+                    arg,
+                    scope,
+                    inferred,
+                    index,
+                    line,
+                    expected_hint=hint,
                 )
             missing = [
                 name for name in info.type_params if name not in inferred
@@ -4469,6 +4620,7 @@ class TypeChecker:
             self._generics,
             self._generic_classes,
             self._classes,
+            self._interfaces,
             self._current_global_scope,
         )
         saved_analysis = (
@@ -4491,6 +4643,7 @@ class TypeChecker:
             target_generics = self._generics
             target_generic_classes = self._generic_classes
             target_classes = self._classes
+            target_interfaces = self._interfaces
             target_imports = self._imported_names
             target_scope = info.global_scope or self._current_global_scope
         else:
@@ -4500,6 +4653,7 @@ class TypeChecker:
                 info.module_key, {}
             )
             target_classes = self._module_classes.get(info.module_key, {})
+            target_interfaces = self._module_interfaces.get(info.module_key, {})
             target_imports = self._module_imports.get(info.module_key, set())
             target_scope = info.global_scope or self._module_consts.get(
                 info.module_key, {}
@@ -4511,11 +4665,21 @@ class TypeChecker:
         self._generics = target_generics
         self._generic_classes = target_generic_classes
         self._classes = target_classes
+        self._interfaces = target_interfaces
         self._current_global_scope = target_scope
         spec: SpecializedGeneric | None = None
         try:
             self._generic_stack.append((key, display))
             try:
+                self._check_constraint_satisfaction(
+                    info.constraints,
+                    mapping,
+                    "function",
+                    info.name,
+                    info.line,
+                    call_line,
+                    info.file,
+                )
                 return_type = substitute_type(info.return_type, mapping)
                 return_type = self._canonicalize_type(return_type, info.line)
                 if isinstance(return_type, ArrayType) and return_type.length is None:
@@ -4588,6 +4752,7 @@ class TypeChecker:
                 self._generics,
                 self._generic_classes,
                 self._classes,
+                self._interfaces,
                 self._current_global_scope,
             ) = saved_context
             (
@@ -4618,6 +4783,8 @@ class TypeChecker:
             + ">"
         )
         for method in declaration.methods:
+            if method.type_params:
+                continue
             method_info = spec.class_info.methods[method.name]
             try:
                 self._check_method(
@@ -4722,6 +4889,7 @@ class TypeChecker:
             self._generics,
             self._generic_classes,
             self._classes,
+            self._interfaces,
             self._current_global_scope,
         )
         saved_analysis = (
@@ -4744,6 +4912,7 @@ class TypeChecker:
             target_generics = self._generics
             target_generic_classes = self._generic_classes
             target_classes = self._classes
+            target_interfaces = self._interfaces
             target_imports = self._imported_names
             target_scope = info.global_scope or self._current_global_scope
         else:
@@ -4753,6 +4922,7 @@ class TypeChecker:
                 info.module_key, {}
             )
             target_classes = self._module_classes.get(info.module_key, {})
+            target_interfaces = self._module_interfaces.get(info.module_key, {})
             target_imports = self._module_imports.get(info.module_key, set())
             target_scope = info.global_scope or self._module_consts.get(
                 info.module_key, {}
@@ -4764,6 +4934,7 @@ class TypeChecker:
         self._generics = target_generics
         self._generic_classes = target_generic_classes
         self._classes = target_classes
+        self._interfaces = target_interfaces
         self._current_global_scope = target_scope
         pushed = False
         appended = False
@@ -4771,6 +4942,15 @@ class TypeChecker:
         try:
             self._generic_class_stack.append((key, display))
             pushed = True
+            self._check_constraint_satisfaction(
+                info.constraints,
+                mapping,
+                "class",
+                info.name,
+                info.line,
+                call_line,
+                info.file,
+            )
             fields: list[FieldInfo] = []
             field_index: dict[str, int] = {}
             for field in declaration.fields:
@@ -4805,17 +4985,21 @@ class TypeChecker:
                         field.name, field_type, field.mutable, field.line
                     )
                 )
+            lifecycle_traits, interface_names = self._split_implementations(
+                declaration
+            )
             class_info = ClassInfo(
                 codegen_name,
                 tuple(fields),
                 field_index,
                 {},
-                traits=frozenset(declaration.traits),
+                traits=lifecycle_traits,
                 line=info.line,
                 type_args=concrete_types,
                 display_name=ClassType(
                     codegen_name, concrete_types
                 ).value,
+                interfaces=interface_names,
             )
             spec = SpecializedClass(codegen_name, concrete_types, class_info)
             self._generic_class_cache[key] = spec
@@ -4833,6 +5017,8 @@ class TypeChecker:
             appended = True
             rebuilt_methods: dict[str, MethodInfo] = {}
             for method in declaration.methods:
+                if method.type_params:
+                    continue
                 return_type = self._canonicalize_type(
                     method.return_type, method.line
                 )
@@ -4864,7 +5050,16 @@ class TypeChecker:
                     ref_return,
                 )
             class_info.methods = rebuilt_methods
+            self._register_class_generic_methods(
+                class_info,
+                declaration,
+                info.type_params,
+                info.module_key,
+                info.file,
+                target_scope,
+            )
             self._validate_class_lifecycle(class_info)
+            self._validate_class_interfaces(class_info, declaration)
             if self._defer_generic_class_bodies:
                 self._pending_generic_class_checks.append(
                     (info, spec, declaration, call_line)
@@ -4904,6 +5099,7 @@ class TypeChecker:
                 self._generics,
                 self._generic_classes,
                 self._classes,
+                self._interfaces,
                 self._current_global_scope,
             ) = saved_context
             (
@@ -4921,7 +5117,10 @@ class TypeChecker:
         return spec
 
     def _check_generic_constructor_call(
-        self, expression: Call, scope: dict[str, Symbol]
+        self,
+        expression: Call,
+        scope: dict[str, Symbol],
+        expected: LangType | None = None,
     ) -> LangType:
         info = self._generic_classes.get(expression.name)
         if info is None:
@@ -5449,6 +5648,7 @@ class TypeChecker:
                         scope,
                         consume,
                         namespace_module=module,
+                        expected=expected,
                     )
                 if signature is None:
                     if expression.method in self._module_consts.get(module, {}):
@@ -5493,11 +5693,6 @@ class TypeChecker:
                 module, expression, scope, expected
             )
 
-        if expression.type_args:
-            raise CompileError(
-                f"method '{expression.method}' is not generic",
-                line=expression.line,
-            )
         if expression.receiver is not None:
             receiver_type = self._check_expr(
                 expression.receiver, scope, consume=False
@@ -5506,6 +5701,11 @@ class TypeChecker:
                 receiver_type,
                 (ListType, MapType, SetType, StackType, QueueType, ObjectType),
             ):
+                if expression.type_args:
+                    raise CompileError(
+                        f"method '{expression.method}' is not generic",
+                        line=expression.line,
+                    )
                 return self._check_collection_method_call(
                     expression,
                     None,
@@ -5519,6 +5719,17 @@ class TypeChecker:
                     line=expression.line,
                 )
             class_info = self._all_classes[receiver_type.name]
+            generic_method = class_info.generic_methods.get(expression.method)
+            if generic_method is not None:
+                return self._check_generic_method_call(
+                    expression,
+                    class_info,
+                    generic_method,
+                    scope,
+                    consume,
+                    expected,
+                    receiver_expr=expression.receiver,
+                )
             method = class_info.methods.get(expression.method)
             if method is None:
                 if expression.method in class_info.field_index:
@@ -5530,6 +5741,11 @@ class TypeChecker:
                 raise CompileError(
                     f"class '{self._class_label(class_info)}' has no method "
                     f"'{expression.method}'",
+                    line=expression.line,
+                )
+            if expression.type_args:
+                raise CompileError(
+                    f"method '{expression.method}' is not generic",
                     line=expression.line,
                 )
             if len(expression.args) != len(method.param_types):
@@ -5601,6 +5817,11 @@ class TypeChecker:
             var_type,
             (ListType, MapType, SetType, StackType, QueueType, ObjectType),
         ):
+            if expression.type_args:
+                raise CompileError(
+                    f"method '{expression.method}' is not generic",
+                    line=expression.line,
+                )
             return self._check_collection_method_call(
                 expression, symbol, var_type, scope
             )
@@ -5609,6 +5830,17 @@ class TypeChecker:
                 f"type {var_type.value} has no methods", line=expression.line
             )
         class_info = self._all_classes[var_type.name]
+        generic_method = class_info.generic_methods.get(expression.method)
+        if generic_method is not None:
+            return self._check_generic_method_call(
+                expression,
+                class_info,
+                generic_method,
+                scope,
+                consume,
+                expected,
+                symbol=symbol,
+            )
         method = class_info.methods.get(expression.method)
         if method is None:
             if expression.method in class_info.field_index:
@@ -5619,6 +5851,11 @@ class TypeChecker:
                 )
             raise CompileError(
                 f"class '{self._class_label(class_info)}' has no method '{expression.method}'",
+                line=expression.line,
+            )
+        if expression.type_args:
+            raise CompileError(
+                f"method '{expression.method}' is not generic",
                 line=expression.line,
             )
         if len(expression.args) != len(method.param_types):

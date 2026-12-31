@@ -29,6 +29,8 @@ from .ast_nodes import (
     IncDec,
     Index,
     IndexAssign,
+    InterfaceDecl,
+    InterfaceMethodDecl,
     IntLiteral,
     Let,
     MemberAccess,
@@ -39,6 +41,7 @@ from .ast_nodes import (
     Return,
     Stmt,
     StringLiteral,
+    TypeConstraint,
     Unary,
     Variable,
     While,
@@ -354,9 +357,11 @@ class Parser:
             self.index = saved
 
     def parse_program(self) -> Program:
-        items: list[Function | ConstDecl | ClassDecl | Import] = []
+        items: list[Function | ConstDecl | ClassDecl | Import | InterfaceDecl] = []
         while self.current.kind is not TokenKind.EOF:
-            if self._is_keyword("import"):
+            if self._is_keyword("interface"):
+                items.append(self._parse_interface())
+            elif self._is_keyword("import"):
                 items.append(self._parse_import())
             elif self._is_keyword("class"):
                 items.append(self._parse_class())
@@ -412,6 +417,60 @@ class Parser:
             self.index = saved
             return []
 
+    def _parse_constraints(self) -> tuple[TypeConstraint, ...]:
+        if not self._is_keyword("where"):
+            return ()
+        self.index += 1
+        constraints: list[TypeConstraint] = []
+        while True:
+            line = self.current.line
+            type_param = self._name()
+            self._expect(":")
+            capabilities = [self._name()]
+            while self._is_operator(","):
+                if (
+                    self._peek().kind is TokenKind.NAME
+                    and self._peek(2).kind is TokenKind.OPERATOR
+                    and self._peek(2).text == ":"
+                ):
+                    break
+                self.index += 1
+                capabilities.append(self._name())
+            constraints.append(
+                TypeConstraint(type_param, tuple(capabilities), line)
+            )
+            if not self._accept(","):
+                break
+        return tuple(constraints)
+
+    def _parse_interface(self) -> InterfaceDecl:
+        line = self.current.line
+        self._expect("interface")
+        name = self._name()
+        self._expect("{")
+        methods: list[InterfaceMethodDecl] = []
+        while not self._accept("}"):
+            method_line = self.current.line
+            is_rw = False
+            if self._is_keyword("rw") or self._is_keyword("ro"):
+                is_rw = self.current.text == "rw"
+                self.index += 1
+            return_type = self._parse_return_type()
+            method_name = self._name()
+            self._expect("(")
+            params: list[Param] = []
+            while not self._accept(")"):
+                if params:
+                    self._expect(",")
+                params.append(self._parse_param())
+            self._expect(";")
+            methods.append(
+                InterfaceMethodDecl(
+                    method_name, return_type, params, is_rw, method_line
+                )
+            )
+        return InterfaceDecl(name, methods, line)
+
     def _parse_function(self) -> Function:
         line = self.current.line
         return_type = self._parse_return_type()
@@ -424,7 +483,7 @@ class Parser:
             if params:
                 self._expect(",")
             params.append(self._parse_param())
-
+        constraints = self._parse_constraints()
         return Function(
             name,
             return_type,
@@ -432,6 +491,7 @@ class Parser:
             self._parse_block(),
             line,
             type_params,
+            constraints,
         )
 
     def _parse_class(self) -> ClassDecl:
@@ -448,6 +508,7 @@ class Parser:
                 traits.append(trait)
                 if not self._accept(","):
                     break
+        constraints = self._parse_constraints()
         self._expect("{")
 
         fields: list[FieldDecl] = []
@@ -467,16 +528,25 @@ class Parser:
 
             member_type = self._parse_return_type()
             member_name = self._name()
+            method_type_params = self._parse_type_parameters()
             if self._accept("("):
                 params: list[Param] = []
                 while not self._accept(")"):
                     if params:
                         self._expect(",")
                     params.append(self._parse_param())
+                method_constraints = self._parse_constraints()
                 body = self._parse_block()
                 methods.append(
                     MethodDecl(
-                        member_name, member_type, params, body, is_rw, member_line
+                        member_name,
+                        member_type,
+                        params,
+                        body,
+                        is_rw,
+                        member_line,
+                        method_type_params,
+                        method_constraints,
                     )
                 )
             else:
@@ -484,7 +554,7 @@ class Parser:
                 fields.append(FieldDecl(member_name, member_type, is_rw, member_line))
 
         return ClassDecl(
-            name, fields, methods, line, tuple(traits), type_params
+            name, fields, methods, line, tuple(traits), type_params, constraints
         )
 
     def _parse_const(self, expect_semicolon: bool = True) -> ConstDecl:

@@ -232,6 +232,8 @@ class Codegen:
                             unit, field.var_type
                         )
                     for method in item.methods:
+                        if method.type_params:
+                            continue
                         method.return_type = self._resolve_unit_type(
                             unit, method.return_type
                         )
@@ -357,6 +359,8 @@ class Codegen:
         for canonical, declaration in class_decls.items():
             struct_ptr = ir.PointerType(self.classes[canonical].struct_type)
             for method in declaration.methods:
+                if method.type_params:
+                    continue
                 ftype = ir.FunctionType(
                     self._ir_type(method.return_type),
                     [struct_ptr]
@@ -371,6 +375,27 @@ class Codegen:
                 self.methods[(canonical, method.name)] = func
                 method_decls[id(method)] = func
 
+        for instance in compilation.generic_method_instances:
+            method = instance.method
+            struct_ptr = ir.PointerType(
+                self.classes[instance.class_name].struct_type
+            )
+            ftype = ir.FunctionType(
+                self._ir_type(method.return_type),
+                [struct_ptr]
+                + [
+                    self._param_ir_type(param.var_type)
+                    for param in method.params
+                ],
+            )
+            func = ir.Function(
+                self.module,
+                ftype,
+                name=f"{instance.class_name}.{method.name}",
+            )
+            self.methods[(instance.class_name, method.name)] = func
+            method_decls[id(method)] = func
+
         for unit in units:
             for item in unit.program.items:
                 if isinstance(item, Function) and not item.type_params:
@@ -383,9 +408,18 @@ class Codegen:
 
         for canonical, declaration in class_decls.items():
             for method in declaration.methods:
+                if method.type_params:
+                    continue
                 self._emit_method(
                     canonical, method, method_decls[id(method)]
                 )
+
+        for instance in compilation.generic_method_instances:
+            self._emit_method(
+                instance.class_name,
+                instance.method,
+                method_decls[id(instance.method)],
+            )
 
         return str(self.module)
 
@@ -407,6 +441,7 @@ class Codegen:
         if not self._emit_block(function.body, scope):
             if function.return_type is Type.VOID:
                 if not self.builder.block.is_terminated:
+                    self._emit_drops_to_depth(0)
                     self.builder.ret_void()
             else:
                 raise RuntimeError(
@@ -435,6 +470,7 @@ class Codegen:
         if not self._emit_block(method.body, scope):
             if method.return_type is Type.VOID:
                 if not self.builder.block.is_terminated:
+                    self._emit_drops_to_depth(0)
                     self.builder.ret_void()
             else:
                 raise RuntimeError(

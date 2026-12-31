@@ -12,6 +12,13 @@ def _annotation() -> object:
     return field(default=None, init=False, compare=False, repr=False)
 
 
+@dataclass(frozen=True, slots=True)
+class TypeConstraint:
+    type_param: str
+    capabilities: tuple[str, ...]
+    line: int
+
+
 @dataclass(slots=True)
 class IntLiteral:
     value: int
@@ -374,6 +381,8 @@ class MethodDecl:
     body: list[Stmt]
     is_rw: bool
     line: int
+    type_params: tuple[str, ...] = ()
+    constraints: tuple[TypeConstraint, ...] = ()
 
 
 @dataclass(slots=True)
@@ -384,6 +393,7 @@ class ClassDecl:
     line: int
     traits: tuple[str, ...] = ()
     type_params: tuple[str, ...] = ()
+    constraints: tuple[TypeConstraint, ...] = ()
 
 
 @dataclass(slots=True)
@@ -394,15 +404,13 @@ class Function:
     body: list[Stmt]
     line: int
     type_params: tuple[str, ...] = ()
+    constraints: tuple[TypeConstraint, ...] = ()
 
 
 @dataclass(slots=True)
 class Import:
     name: str
     line: int
-
-
-TopLevel: TypeAlias = Function | ConstDecl | ClassDecl | Import
 
 
 @dataclass(slots=True)
@@ -427,6 +435,36 @@ class GenericClassInstance:
     concrete_types: tuple[LangType, ...]
     declaration: ClassDecl
     definition_line: int
+
+
+@dataclass(slots=True)
+class InterfaceMethodDecl:
+    name: str
+    return_type: LangType
+    params: list[Param]
+    is_rw: bool
+    line: int
+
+
+@dataclass(slots=True)
+class InterfaceDecl:
+    name: str
+    methods: list[InterfaceMethodDecl]
+    line: int
+
+
+@dataclass(slots=True)
+class GenericMethodInstance:
+    module_key: str
+    class_name: str
+    source_name: str
+    codegen_method_name: str
+    concrete_types: tuple[LangType, ...]
+    method: MethodDecl
+    definition_line: int
+
+
+TopLevel: TypeAlias = Function | ConstDecl | ClassDecl | Import | InterfaceDecl
 
 
 @dataclass(slots=True)

@@ -5,11 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .ast_nodes import GenericClassInstance, GenericInstance, Import, Program
+from .ast_nodes import GenericClassInstance, GenericInstance, GenericMethodInstance, Import, Program
 from .errors import CompileError
 from .lexer import tokenize
 from .parser import parse
 from .typesys import BUILTIN_MODULES
+
+STDLIB_SOURCE_MODULES = frozenset({"collections"})
+STDLIB_DIR = Path(__file__).parent / "stdlib"
 
 
 @dataclass(slots=True)
@@ -27,6 +30,7 @@ class Compilation:
     order: list[str]  # user modules in dependency order
     generic_instances: list[GenericInstance] = field(default_factory=list)
     generic_class_instances: list[GenericClassInstance] = field(default_factory=list)
+    generic_method_instances: list[GenericMethodInstance] = field(default_factory=list)
 
 
 def _import_names(program: Program) -> tuple[str, ...]:
@@ -99,6 +103,32 @@ def load_compilation(
                 modules[name] = unit
                 order.append(name)
                 return
+
+        if name in STDLIB_SOURCE_MODULES:
+            path = STDLIB_DIR / f"{name}.kav"
+            display = f"stdlib/{name}.kav"
+            try:
+                text = path.read_text()
+            except OSError as error:
+                raise CompileError(
+                    f"cannot read standard library '{name}': "
+                    f"{error.strerror or error}",
+                    line=line,
+                    file=importer.file,
+                ) from None
+            program = parse_unit(name, display, text)
+            unit = ModuleUnit(name, display, program, ())
+            names = _import_names(program)
+            loading.append(name)
+            try:
+                for imported in names:
+                    resolve(imported, unit, _import_line(program, imported))
+            finally:
+                loading.pop()
+            unit.imports = names
+            modules[name] = unit
+            order.append(name)
+            return
 
         if name in BUILTIN_MODULES:
             return

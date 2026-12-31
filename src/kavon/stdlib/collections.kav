@@ -1,0 +1,78 @@
+// Pure-Kavon generic collections helpers over built-in collection storage.
+// The built-in list/map/set/stack/queue/object stay runtime intrinsics; these
+// user-facing algorithms are written with language-level generics.
+
+T firstOr<T>(ref list<T> values, T fallback) where T: Clone {
+    if (values.length == 0) {
+        return fallback;
+    }
+    return clone(values[0]);
+}
+
+int indexOf<T>(ref list<T> values, ref T target) where T: Equatable {
+    for (rw int i = 0; i < values.length; i++) {
+        if (values[i] == target) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+bool contains<T>(ref list<T> values, ref T target) where T: Equatable {
+    return indexOf<T>(values, target) >= 0;
+}
+
+T sumWith<T>(ref list<T> values, T initial) where T: Numeric, Copy {
+    rw T total = initial;
+    for (rw int i = 0; i < values.length; i++) {
+        total = total + values[i];
+    }
+    return total;
+}
+
+T maxValue<T>(ref list<T> values) where T: Ordered, Copy {
+    rw T best = values[0];
+    for (rw int i = 1; i < values.length; i++) {
+        if (values[i] > best) {
+            best = values[i];
+        }
+    }
+    return best;
+}
+
+void reverse<T>(rw ref list<T> values) where T: Copy {
+    rw int i = 0;
+    rw int j = values.length - 1;
+    while (i < j) {
+        T temp = values[i];
+        values[i] = values[j];
+        values[j] = temp;
+        i++;
+        j--;
+    }
+}
+
+bool mapContains<K, V>(ref map<K, V> table, ref K key) where K: Equatable {
+    return table.has(key);
+}
+
+V mapGetOr<K, V>(ref map<K, V> table, ref K key, V fallback) where K: Equatable, V: Clone {
+    if (table.has(key)) {
+        return clone(table.get(key));
+    }
+    return fallback;
+}
+
+T stackPeekOr<T>(ref stack<T> values, T fallback) where T: Clone {
+    if (values.isEmpty()) {
+        return fallback;
+    }
+    return clone(values.peek());
+}
+
+T queuePeekOr<T>(ref queue<T> values, T fallback) where T: Clone {
+    if (values.isEmpty()) {
+        return fallback;
+    }
+    return clone(values.peek());
+}

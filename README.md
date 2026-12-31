@@ -1,6 +1,6 @@
 # Kavon
 
-Version 0.18 of a low-level programming language with Rust-like safety,
+Version 0.19 of a low-level programming language with Rust-like safety,
 C++/JavaScript-style syntax, and native code generation through LLVM
 (`llvmlite`).
 
@@ -55,7 +55,7 @@ uv run kavon run basics.kav
 # 40
 ```
 
-## Current language (v0.18)
+## Current language (v0.19)
 
 ### Types
 
@@ -451,6 +451,61 @@ int main() {
   `MALLOC_CHECK_=3`-clean native builds.
 - Direct self-referential value fields and growing recursive generic class
   instantiations are rejected as cyclic generic class instantiations.
+
+#### Interfaces, constraints, and generic methods (v0.19, Pillar 2C–2D)
+
+```text
+interface Show {
+    int show();
+}
+
+class Counter implements Show {
+    int value;
+    int show() { return value; }
+}
+
+T maxv<T>(T a, T b) where T: Ordered { if (a > b) { return a; } return b; }
+
+class Converter {
+    int base;
+    U convert<U>(U extra) where U: Numeric { return extra; }
+}
+
+int printShow<T>(ref T value) where T: Show { return value.show(); }
+```
+
+- Interfaces declare body-less method signatures (`interface Show { int show(); }`);
+  classes use `implements` and are checked structurally for method names,
+  parameters, return types, and receiver `rw`/read-only mutability. Interfaces
+  are compile-time constraints only: calls are monomorphized through concrete
+  methods with no vtable/type-erasure overhead.
+- `where T: Capability, ...` clauses work on generic functions, generic
+  classes, and generic methods. Built-in capabilities: `Copy`, `Clone`, `Drop`,
+  `Equatable`, `Ordered`, `Numeric`, `Printable`; user interfaces are also
+  capabilities. Missing body operations (e.g. `+` without `Numeric`) are
+  rejected at the generic definition; violated constraints are rejected at
+  instantiation with generic definition + call-site lines.
+- Generic methods work on generic and non-generic classes:
+  `U convert<U>(U extra)` / explicit `obj.convert<int>(...)` / inferred
+  `obj.convert(...)`, expected assignment-context inference where unambiguous,
+  self-calls, recursion, constraints, deduplicated specialized LLVM methods,
+  and cross-module library-internal classes. Method type parameters cannot
+  shadow class type parameters; cyclic generic method instantiations are
+  rejected.
+- While constraints are declared, undeclared type parameters keep template-like
+  per-instantiation operation checking for backward compatibility.
+
+#### Generic standard-library helpers (v0.19, Pillar 2E)
+
+- Import `collections` to use pure-Kavon generic helpers over the built-in
+  collection runtime intrinsics: `firstOr`, `indexOf`, `contains`, `sumWith`,
+  `maxValue`, `reverse`, `mapContains`, `mapGetOr`, `stackPeekOr`,
+  `queuePeekOr` (written in `src/kavon/stdlib/collections.kav`, with `where`
+  constraints such as `Clone`/`Equatable`/`Ordered`/`Numeric`/`Copy`).
+- The built-in `list`/`map`/`set`/`stack`/`queue`/`object` storage and
+  allocation/copy/hash/libm/C runtime operations remain true runtime
+  intrinsics; user-facing algorithms are now writable with language-level
+  generics and constraints without adding compiler special cases.
 
 ### Libraries
 
@@ -872,9 +927,9 @@ Copy/Clone/Drop lifecycle traits in v0.16. Still open: generic traits/interfaces
 and generic classes/constraints (Pillar 2), contracts (`pre`/`post`), `optional`/`expected`,
 `consteval`, exporting classes from libraries, JS-style `export`/`from`/`as`
 imports, maps/sets iteration syntax, and a larger standard library. Generic
-functions (Pillar 2A) were added in v0.17 and generic classes/constructors/
-methods (Pillar 2B) in v0.18; generic methods, interfaces/constraints, and
-stdlib migration (Pillar 2D–2E) remain open. Standalone
+functions (Pillar 2A) were added in v0.17, generic classes/constructors/
+methods (Pillar 2B) in v0.18, and interfaces/constraints, generic methods, and
+generic collections stdlib helpers (Pillar 2C–2E) in v0.19. Standalone
 native executables, the LLVM IR optimization pipeline, and the first C++/Rust
 benchmark suite are implemented; further optimizations, cross-compilation/static
 linking, and memory-heavy benchmarks remain open.
@@ -895,6 +950,8 @@ src/kavon/
   ast_nodes.py         AST node definitions
   typesys.py           types, builtin module metadata, numeric helpers, type mangling
   generics.py          generic type substitution and AST rewriting helpers
+  generic_support.py   interfaces, constraints, and generic-method support
+  stdlib/collections.kav  pure-Kavon generic collection helpers
   loader.py            root file + user library loading and import resolution
   typechecker.py       type checking, semantic checks, constant evaluation
   codegen.py           checked compilation -> LLVM IR
@@ -907,7 +964,7 @@ src/kavon/
   (src/mylang/ is a legacy compatibility shim for the old package/CLI name)
 basics.kav              demo of the basics + libraries
 tour.kav                end-to-end tour of current features
-showcase.kav            v0.18-style program using ownership, borrows, classes, collections, chains
+showcase.kav            v0.19-style program using ownership, borrows, classes, collections, chains
 demo/                  working multi-file Library Management CLI using all current features
 example.kav             v0.1-style example
 TODO.md                detailed remaining-work checklist with sub-todos

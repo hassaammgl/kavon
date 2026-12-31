@@ -90,6 +90,8 @@ def substitute_ast(node: Any, mapping: dict[str, LangType]) -> Any:
     if is_lang_type(node):
         return substitute_type(node, mapping)
     if is_dataclass(node):
+        if getattr(node.__dataclass_params__, "frozen", False):
+            return node
         for info in fields(node):
             if not info.init:
                 continue
