@@ -93,8 +93,6 @@ def substitute_ast(node: Any, mapping: dict[str, LangType]) -> Any:
         if getattr(node.__dataclass_params__, "frozen", False):
             return node
         for info in fields(node):
-            if not info.init:
-                continue
             value = getattr(node, info.name)
             if value is None:
                 continue

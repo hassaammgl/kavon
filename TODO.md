@@ -1,6 +1,6 @@
 # TODO — Remaining Work
 
-> Status: **Kavon v0.20.0** — 722 tests passing. Plan and approved decisions live in
+> Status: **Kavon v0.21.0** — 730 tests passing. Plan and approved decisions live in
 > [`PLAN.md`](PLAN.md); benchmark details live in [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md).
 >
 > Legend: `[ ]` pending, `[~]` partially done, `[x]` done, **Decision** = ask the user and get
@@ -104,11 +104,11 @@
 - [x] **Intrinsic boundary:** kept built-in `list`/`map`/`set`/`stack`/`queue`/`object` storage/allocation/copy/hash/libm/C runtime operations as true runtime intrinsics (documented in README/PLAN); user-facing algorithms now expressed with language-level generics and constraints rather than new compiler special cases.
 - [x] **Tests/docs:** added `tests/test_stdlib_generics.py` (5 tests) covering int/string/float lists, constraint rejections, map/stack/queue helpers, and native `MALLOC_CHECK_=3` build; README/PLAN/TODO updated; full suite 713 passing.
 
-### Pillar 3 — Complete collections, iterators, and algorithms
-- [ ] **Missing containers after generics:** linked list, deque, priority queue / binary heap, tree containers (BST/AVL/red-black or general tree/map/set), with ownership/drop/clone and empty/out-of-range errors.
-- [ ] **Map/set iteration + iterators:** `foreach`/iterator protocol for all collections (map keys/values/entries with documented deterministic order), mutation/borrow invalidation rules, iterator ownership.
-- [ ] **Standard algorithms:** generic ownership-aware `find`, `filter`, `map`, `reduce`/fold, `sort` (stable policy), `reverse`, slicing/take, etc.; tests on primitives/strings/classes/nested collections and no leaks/double frees.
-- [ ] **Hash table improvements:** deterministic/ordered map/set option or documentation, collision/load-factor robustness, tests for growth/remove/rehash/clone/drop.
+### Pillar 3 — Complete collections, iterators, and algorithms (in progress v0.21)
+- [~] **Missing containers after generics (v0.21):** pure-Kavon generic `collections.LinkedList<T>` (list-backed sequence), `collections.Deque<T>` (double-ended push/pop both ends), `collections.PriorityQueue<T>` (binary min-heap, `Ordered + Copy`), and `collections.BinarySearchTree<T>` (indexed-node BST: insert/contains/min/max/remove/in-order toList, `Ordered + Equatable + Copy`) implemented in `src/kavon/stdlib/collections.kav`, including `Clone` where element constraints allow, bounds/empty runtime checks through underlying collections, factories (`newDeque`, `newLinkedList`, `newPriorityQueue`, `newBinarySearchTree`), and qualified library class types/constructors (`collections.Deque<int>`). Balanced tree variants (AVL/red-black) remain.
+- [~] **Map/set iteration + iterators (v0.21):** deterministic insertion-order `collections.OrderedMap<K,V>` and `collections.OrderedSet<T>` (keys/values/entries/contains/remove/clear/clone; built-in `map`/`set` remain documented unordered); `collections.ListIterator<T>` and `collections.MapIterator<K,V>` iterator protocol (`hasNext`, `next`, `key`/`value`, `peek`, `reset`, `remaining`) owning detached snapshots so original mutation does not invalidate/affect iteration. `foreach`/for-of syntax and integrated flow-sensitive iterator invalidation remain (§5.5).
+- [~] **Standard algorithms (v0.21):** generic `find`, `contains`, `indexOf`, `slice`, `take`, `sort` (stable insertion sort; `Ordered + Copy`), `binarySearch`, `reverse`, `sumWith`, `maxValue`, `firstOr`, `mapContains`, `mapGetOr`, `stackPeekOr`, `queuePeekOr` in the generic `collections` stdlib, tested on ints/floats/strings; `filter`/`map`/`reduce` callbacks await function types/closures (§5.5) and broader algorithms remain.
+- [~] **Hash table improvements (v0.21):** ordered wrappers provide deterministic/insertion-order option; built-in `map`/`set` unaffected/documented unordered; stress tests cover large growth/rehash/removal/clone/clear/drop (`tests/test_pillar3_collections.py`) and run under glibc/Valgrind/ASAN+UBSAN (v0.20 memory matrix); deeper collision/load-factor tuning can continue in Pillar 6.
 
 ### Pillar 4 — Error handling (`optional<T>` / `expected<T, E>`)
 - [ ] **Design + implement §2:** type syntax and constructors/inspection/extraction (`is_some`/`unwrap`/`value`/`error` etc., no `match`/pattern matching), propagation operator if approved, no silent discard of error results.

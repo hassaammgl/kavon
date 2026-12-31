@@ -490,7 +490,7 @@ class TypeChecker(GenericSupportMixin):
                         f"{len(args)} (defined at line {info.line})",
                         line=line,
                     )
-                return ClassType(info.name, args)
+                return ClassType(info.canonical_base, args)
             return self._canonicalize_type(var_type, line)
         if isinstance(var_type, RefType):
             return RefType(
@@ -4245,18 +4245,25 @@ class TypeChecker(GenericSupportMixin):
         return result_type
 
     def _check_constructor_call(
-        self, expression: Call, scope: dict[str, Symbol]
+        self,
+        expression: Call | MemberCall,
+        scope: dict[str, Symbol],
+        class_info: ClassInfo | None = None,
     ) -> LangType:
+        if class_info is None:
+            class_info = self._classes[expression.name]
         if expression.type_args:
             raise CompileError(
-                f"class '{expression.name}' is not generic",
+                f"class '{self._class_label(class_info)}' is not generic",
                 line=expression.line,
             )
-        class_info = self._classes[expression.name]
         if len(expression.args) != len(class_info.fields):
-            raise CompileError(f"bad call to '{expression.name}'", line=expression.line)
+            raise CompileError(
+                f"bad call to '{self._class_label(class_info)}'",
+                line=expression.line,
+            )
         self._check_call_arguments(
-            expression.name,
+            self._class_label(class_info),
             expression.args,
             [field.var_type for field in class_info.fields],
             scope,
@@ -5144,11 +5151,13 @@ class TypeChecker(GenericSupportMixin):
 
     def _check_generic_constructor_call(
         self,
-        expression: Call,
+        expression: Call | MemberCall,
         scope: dict[str, Symbol],
         expected: LangType | None = None,
+        info: GenericClassInfo | None = None,
     ) -> LangType:
-        info = self._generic_classes.get(expression.name)
+        if info is None:
+            info = self._generic_classes.get(expression.name)
         if info is None:
             info = self._all_generic_classes.get(expression.name)
         if info is None:
@@ -5676,6 +5685,31 @@ class TypeChecker(GenericSupportMixin):
         if expression.object in self._imported_names:
             module = expression.object
             if module in self.compilation.modules:
+                module_generic_class = self._module_generic_classes.get(
+                    module, {}
+                ).get(expression.method)
+                if module_generic_class is None:
+                    module_generic_class = self._all_generic_classes.get(
+                        f"{module}.{expression.method}"
+                    )
+                if module_generic_class is not None:
+                    result_type = self._check_generic_constructor_call(
+                        expression,
+                        scope,
+                        expected,
+                        info=module_generic_class,
+                    )
+                    expression.namespace_module = module
+                    return result_type
+                module_class = self._module_classes.get(module, {}).get(
+                    expression.method
+                )
+                if module_class is not None:
+                    result_type = self._check_constructor_call(
+                        expression, scope, class_info=module_class
+                    )
+                    expression.namespace_module = module
+                    return result_type
                 signature = self._module_functions.get(module, {}).get(
                     expression.method
                 )

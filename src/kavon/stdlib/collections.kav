@@ -76,3 +76,415 @@ T queuePeekOr<T>(ref queue<T> values, T fallback) where T: Clone {
     }
     return clone(values.peek());
 }
+
+int find<T>(ref list<T> values, ref T target) where T: Equatable {
+    return indexOf<T>(values, target);
+}
+
+list<T> slice<T>(ref list<T> values, int start, int end) where T: Clone {
+    if (start < 0 || end > values.length || start > end) {
+        rw list<int> guard = [];
+        int ignored = guard.pop();
+    }
+    rw list<T> out = [];
+    for (rw int i = start; i < end; i++) {
+        out.push(clone(values[i]));
+    }
+    return out;
+}
+
+list<T> take<T>(ref list<T> values, int count) where T: Clone {
+    return slice<T>(values, 0, count);
+}
+
+void sort<T>(rw ref list<T> values) where T: Ordered, Copy {
+    for (rw int i = 1; i < values.length; i++) {
+        rw T key = values[i];
+        rw int j = i - 1;
+        while (j >= 0 && values[j] > key) {
+            values[j + 1] = values[j];
+            j--;
+        }
+        values[j + 1] = key;
+    }
+}
+
+int binarySearch<T>(ref list<T> values, T target) where T: Ordered, Copy {
+    rw int low = 0;
+    rw int high = values.length - 1;
+    while (low <= high) {
+        int mid = low + (high - low) / 2;
+        if (!(values[mid] < target) && !(target < values[mid])) {
+            return mid;
+        }
+        if (values[mid] < target) {
+            low = mid + 1;
+        } else {
+            high = mid - 1;
+        }
+    }
+    return -1;
+}
+
+class Deque<T> implements Clone where T: Clone {
+    rw list<T> items;
+
+    rw void pushBack(T value) { items.push(value); }
+    rw T popBack() { return items.pop(); }
+    rw void pushFront(T value) {
+        rw list<T> next = [value];
+        for (rw int i = 0; i < items.length; i++) {
+            next.push(clone(items[i]));
+        }
+        items = next;
+    }
+    rw T popFront() {
+        T value = clone(items[0]);
+        rw list<T> next = [];
+        for (rw int i = 1; i < items.length; i++) {
+            next.push(clone(items[i]));
+        }
+        items = next;
+        return value;
+    }
+    T peekFront() { return clone(items[0]); }
+    T peekBack() { return clone(items[items.length - 1]); }
+    int length() { return items.length; }
+    bool isEmpty() { return items.length == 0; }
+    rw void clear() { items.clear(); }
+    list<T> toList() { return clone(items); }
+}
+
+Deque<T> newDeque<T>() where T: Clone {
+    rw list<T> empty = [];
+    return Deque<T>(empty);
+}
+
+class LinkedList<T> implements Clone where T: Clone, Equatable {
+    rw list<T> items;
+
+    rw void pushBack(T value) { items.push(value); }
+    rw void pushFront(T value) {
+        rw list<T> next = [value];
+        for (rw int i = 0; i < items.length; i++) {
+            next.push(clone(items[i]));
+        }
+        items = next;
+    }
+    rw T popFront() {
+        T value = clone(items[0]);
+        rw list<T> next = [];
+        for (rw int i = 1; i < items.length; i++) {
+            next.push(clone(items[i]));
+        }
+        items = next;
+        return value;
+    }
+    rw T popBack() { return items.pop(); }
+    T front() { return clone(items[0]); }
+    T back() { return clone(items[items.length - 1]); }
+    T at(int index) { return clone(items[index]); }
+    int length() { return items.length; }
+    bool isEmpty() { return items.length == 0; }
+    rw void clear() { items.clear(); }
+    list<T> toList() { return clone(items); }
+    bool contains(T value) {
+        for (rw int i = 0; i < items.length; i++) {
+            if (items[i] == value) { return true; }
+        }
+        return false;
+    }
+}
+
+LinkedList<T> newLinkedList<T>() where T: Clone {
+    rw list<T> empty = [];
+    return LinkedList<T>(empty);
+}
+
+class PriorityQueue<T> implements Clone where T: Ordered, Copy {
+    rw list<T> heap;
+
+    int length() { return heap.length; }
+    bool isEmpty() { return heap.length == 0; }
+    T peek() { return heap[0]; }
+    rw void clear() { heap.clear(); }
+
+    rw void push(T value) {
+        heap.push(value);
+        rw int i = heap.length - 1;
+        while (i > 0) {
+            int parent = (i - 1) / 2;
+            if (heap[parent] > heap[i]) {
+                T temp = heap[parent];
+                heap[parent] = heap[i];
+                heap[i] = temp;
+                i = parent;
+            } else {
+                break;
+            }
+        }
+    }
+
+    rw T pop() {
+        T top = heap[0];
+        T last = heap.pop();
+        if (heap.length > 0) {
+            heap[0] = last;
+            rw int i = 0;
+            while (i < heap.length) {
+                int left = i * 2 + 1;
+                int right = left + 1;
+                rw int smallest = i;
+                if (left < heap.length && heap[left] < heap[smallest]) {
+                    smallest = left;
+                }
+                if (right < heap.length && heap[right] < heap[smallest]) {
+                    smallest = right;
+                }
+                if (smallest == i) { break; }
+                T tmp = heap[i];
+                heap[i] = heap[smallest];
+                heap[smallest] = tmp;
+                i = smallest;
+            }
+        }
+        return top;
+    }
+}
+
+PriorityQueue<T> newPriorityQueue<T>() where T: Ordered, Copy {
+    rw list<T> empty = [];
+    return PriorityQueue<T>(empty);
+}
+
+class BinarySearchTree<T> implements Clone where T: Ordered, Equatable, Copy {
+    rw list<T> values;
+    rw list<int> left;
+    rw list<int> right;
+    rw int rootIndex;
+
+    int length() { return values.length; }
+    bool isEmpty() { return values.length == 0; }
+
+    rw int insertAt(int node, T value) {
+        if (node < 0) {
+            values.push(value);
+            left.push(-1);
+            right.push(-1);
+            return values.length - 1;
+        }
+        if (value < values[node]) {
+            left[node] = insertAt(left[node], value);
+        } else if (values[node] < value) {
+            right[node] = insertAt(right[node], value);
+        }
+        return node;
+    }
+
+    rw void insert(T value) { rootIndex = insertAt(rootIndex, value); }
+
+    bool containsAt(int node, T value) {
+        if (node < 0) { return false; }
+        if (!(values[node] < value) && !(value < values[node])) {
+            return true;
+        }
+        if (value < values[node]) {
+            return containsAt(left[node], value);
+        }
+        return containsAt(right[node], value);
+    }
+
+    bool contains(T value) { return containsAt(rootIndex, value); }
+
+    T min() {
+        rw int node = rootIndex;
+        while (left[node] >= 0) { node = left[node]; }
+        return values[node];
+    }
+
+    T max() {
+        rw int node = rootIndex;
+        while (right[node] >= 0) { node = right[node]; }
+        return values[node];
+    }
+
+    void collect(int node, rw ref list<T> out) {
+        if (node < 0) { return; }
+        collect(left[node], out);
+        out.push(values[node]);
+        collect(right[node], out);
+    }
+
+    list<T> toList() {
+        rw list<T> out = [];
+        collect(rootIndex, out);
+        return out;
+    }
+
+    rw bool remove(T value) {
+        if (!contains(value)) { return false; }
+        rw list<T> kept = [];
+        collect(rootIndex, kept);
+        values.clear();
+        left.clear();
+        right.clear();
+        rootIndex = -1;
+        for (rw int i = 0; i < kept.length; i++) {
+            if (!(kept[i] < value) && !(value < kept[i])) {
+                continue;
+            }
+            insert(kept[i]);
+        }
+        return true;
+    }
+}
+
+BinarySearchTree<T> newBinarySearchTree<T>() where T: Ordered, Equatable, Copy {
+    rw list<T> emptyValues = [];
+    rw list<int> emptyLeft = [];
+    rw list<int> emptyRight = [];
+    return BinarySearchTree<T>(emptyValues, emptyLeft, emptyRight, -1);
+}
+
+class MapEntry<K, V> where K: Clone, V: Clone {
+    K key;
+    V value;
+}
+
+class OrderedMap<K, V> implements Clone where K: Equatable, Clone, V: Clone {
+    rw map<K, V> data;
+    rw list<K> order;
+
+    rw void set(K key, V value) {
+        if (!data.has(key)) {
+            order.push(clone(key));
+        }
+        data.set(key, value);
+    }
+
+    bool has(K key) { return data.has(key); }
+
+    V get(K key) { return data.get(key); }
+
+    V getOr(K key, V fallback) {
+        if (data.has(key)) { return data.get(key); }
+        return fallback;
+    }
+
+    rw bool remove(K key) {
+        if (!data.has(key)) { return false; }
+        data.remove(key);
+        rw list<K> kept = [];
+        for (rw int i = 0; i < order.length; i++) {
+            if (!(order[i] == key)) {
+                kept.push(clone(order[i]));
+            }
+        }
+        order = kept;
+        return true;
+    }
+
+    list<K> keys() { return clone(order); }
+
+    list<V> values() {
+        rw list<V> out = [];
+        for (rw int i = 0; i < order.length; i++) {
+            out.push(clone(data.get(order[i])));
+        }
+        return out;
+    }
+
+    list<MapEntry<K, V>> entries() {
+        rw list<MapEntry<K, V>> out = [];
+        for (rw int i = 0; i < order.length; i++) {
+            out.push(MapEntry<K, V>(clone(order[i]), clone(data.get(order[i]))));
+        }
+        return out;
+    }
+
+    int length() { return data.length; }
+    bool isEmpty() { return data.length == 0; }
+    rw void clear() { data.clear(); order.clear(); }
+}
+
+OrderedMap<K, V> newOrderedMap<K, V>() where K: Equatable, Clone, V: Clone {
+    rw map<K, V> data = map<K, V>();
+    rw list<K> order = [];
+    return OrderedMap<K, V>(data, order);
+}
+
+class OrderedSet<T> implements Clone where T: Equatable, Clone {
+    rw set<T> data;
+    rw list<T> order;
+
+    rw void add(T value) {
+        if (!data.contains(value)) {
+            data.add(clone(value));
+            order.push(value);
+        }
+    }
+
+    bool contains(T value) { return data.contains(value); }
+
+    rw bool remove(T value) {
+        if (!data.contains(value)) { return false; }
+        data.remove(value);
+        rw list<T> kept = [];
+        for (rw int i = 0; i < order.length; i++) {
+            if (!(order[i] == value)) {
+                kept.push(clone(order[i]));
+            }
+        }
+        order = kept;
+        return true;
+    }
+
+    list<T> values() { return clone(order); }
+    int length() { return data.length; }
+    bool isEmpty() { return data.length == 0; }
+    rw void clear() { data.clear(); order.clear(); }
+}
+
+OrderedSet<T> newOrderedSet<T>() where T: Equatable, Clone {
+    rw set<T> data = set<T>();
+    rw list<T> order = [];
+    return OrderedSet<T>(data, order);
+}
+
+class ListIterator<T> where T: Clone {
+    rw list<T> items;
+    rw int index;
+
+    bool hasNext() { return index < items.length; }
+    rw T next() {
+        T value = clone(items[index]);
+        index++;
+        return value;
+    }
+    T peek() { return clone(items[index]); }
+    rw void reset() { index = 0; }
+    int remaining() { return items.length - index; }
+}
+
+ListIterator<T> listIterator<T>(list<T> values) where T: Clone {
+    return ListIterator<T>(values, 0);
+}
+
+class MapIterator<K, V> where K: Clone, V: Clone {
+    rw list<K> keys;
+    rw list<V> values;
+    rw int index;
+
+    bool hasNext() { return index < keys.length; }
+    K key() { return clone(keys[index]); }
+    V value() { return clone(values[index]); }
+    rw void next() { index++; }
+    rw void reset() { index = 0; }
+    int remaining() { return keys.length - index; }
+}
+
+MapIterator<K, V> mapIterator<K, V>(map<K, V> table) where K: Clone, V: Clone {
+    list<K> keys = table.keys();
+    list<V> values = table.values();
+    return MapIterator<K, V>(keys, values, 0);
+}

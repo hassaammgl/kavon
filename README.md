@@ -1,6 +1,6 @@
 # Kavon
 
-Version 0.20 of a low-level programming language with Rust-like safety,
+Version 0.21 of a low-level programming language with Rust-like safety,
 C++/JavaScript-style syntax, and native code generation through LLVM
 (`llvmlite`).
 
@@ -55,7 +55,7 @@ uv run kavon run basics.kav
 # 40
 ```
 
-## Current language (v0.20)
+## Current language (v0.21)
 
 ### Types
 
@@ -506,6 +506,58 @@ int printShow<T>(ref T value) where T: Show { return value.show(); }
   allocation/copy/hash/libm/C runtime operations remain true runtime
   intrinsics; user-facing algorithms are now writable with language-level
   generics and constraints without adding compiler special cases.
+
+#### Collections, containers, iterators, and algorithms (v0.21, Pillar 3 in progress)
+
+```text
+import collections;
+
+int main() {
+    rw collections.Deque<int> d = collections.newDeque();
+    d.pushBack(2); d.pushFront(1);
+
+    rw collections.PriorityQueue<int> pq = collections.newPriorityQueue();
+    pq.push(3); pq.push(1);           // pq.pop() -> 1
+
+    rw collections.BinarySearchTree<int> tree = collections.newBinarySearchTree();
+    tree.insert(5); tree.insert(2); tree.insert(8);
+    if (!tree.contains(5) || tree.min() != 2) { return 0; }
+
+    rw collections.OrderedMap<string, int> m = collections.newOrderedMap();
+    m.set("b", 2); m.set("a", 1);     // keys() -> ["b", "a"] insertion order
+
+    rw list<int> xs = [3, 1, 2];
+    collections.sort(xs);             // stable insertion sort (Ordered + Copy)
+    list<int> part = collections.slice(xs, 0, 2);
+    rw collections.ListIterator<int> it = collections.listIterator(part);
+    rw int total = 0;
+    while (it.hasNext()) { total += it.next(); }
+    return total;
+}
+```
+
+- Generic containers in `collections` are pure-Kavon generic classes: `Deque<T>`,
+  `LinkedList<T>` (`Clone`), `PriorityQueue<T>` (binary min-heap, `Ordered + Copy`),
+  and `BinarySearchTree<T>` (`Ordered + Equatable + Copy`, index-based nodes with
+  insert/contains/min/max/remove/in-order `toList`). Factories: `newDeque`,
+  `newLinkedList`, `newPriorityQueue`, `newBinarySearchTree`, `newOrderedMap`,
+  `newOrderedSet`.
+- Deterministic ordered collections: `OrderedMap<K,V>` and `OrderedSet<T>` preserve
+  insertion order and expose `keys`/`values`/`entries` (MapEntry<K,V>), while
+  built-in `map`/`set` are documented unordered.
+- Iterator protocol: `ListIterator<T>` (`hasNext`/`next`/`peek`/`reset`/`remaining`)
+  and `MapIterator<K,V>` (`hasNext`/`key`/`value`/`next`/`reset`/`remaining`).
+  Iterators own detached snapshots/lists, so mutating the original collection does
+  not affect or invalidate an active iterator. `foreach`/for-of syntax is not yet
+  implemented.
+- Generic algorithms: `find`, `contains`, `indexOf`, `slice`, `take`, `sort`,
+  `binarySearch`, `reverse`, `sumWith`, `maxValue`, `firstOr`, `mapContains`,
+  `mapGetOr`, `stackPeekOr`, `queuePeekOr`. `filter`/`map`/`reduce` callbacks wait
+  for function types/closures.
+- Library classes and interfaces can now be named and constructed with
+  qualified syntax (`module.Type<T>`, `module.Type<T>(...)`), enabling stdlib
+  generic container classes from root programs; explicit `export`/named imports
+  and privacy remain Pillar 5 module work.
 
 #### Memory-safety verification (v0.20, Pillar 1E)
 
@@ -981,7 +1033,7 @@ src/kavon/
   (src/mylang/ is a legacy compatibility shim for the old package/CLI name)
 basics.kav              demo of the basics + libraries
 tour.kav                end-to-end tour of current features
-showcase.kav            v0.20-style program using ownership, borrows, classes, collections, chains
+showcase.kav            v0.21-style program using ownership, borrows, classes, collections, chains
 demo/                  working multi-file Library Management CLI using all current features
 example.kav             v0.1-style example
 TODO.md                detailed remaining-work checklist with sub-todos

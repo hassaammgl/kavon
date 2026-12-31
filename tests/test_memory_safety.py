@@ -198,6 +198,42 @@ MEMORY_PROGRAMS = {
         ),
         "world 6\n",
     ),
+    "containers_ordered_iterators": (
+        dedent(
+            """\
+            import io;
+            import collections;
+            int main() {
+                rw collections.Deque<int> d = collections.newDeque();
+                d.pushBack(2);
+                d.pushFront(1);
+                rw collections.PriorityQueue<int> pq = collections.newPriorityQueue();
+                pq.push(3);
+                pq.push(1);
+                rw collections.BinarySearchTree<int> tree = collections.newBinarySearchTree();
+                tree.insert(5);
+                tree.insert(2);
+                rw collections.OrderedMap<string, int> m = collections.newOrderedMap();
+                m.set("a", 1);
+                m.set("b", 2);
+                rw collections.OrderedSet<string> s = collections.newOrderedSet();
+                s.add("x");
+                s.add("y");
+                rw list<int> xs = [3, 1, 2];
+                collections.sort(xs);
+                list<int> ys = collections.take(xs, 2);
+                rw collections.ListIterator<int> it = collections.listIterator(ys);
+                rw int total = 0;
+                while (it.hasNext()) {
+                    total += it.next();
+                }
+                io.print(d.length(), pq.pop(), tree.contains(2), m.keys()[0], s.length(), total, xs[0]);
+                return 0;
+            }
+            """
+        ),
+        "2 1 true a 2 3 1\n",
+    ),
 }
 
 

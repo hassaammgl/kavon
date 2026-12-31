@@ -154,6 +154,12 @@ class Parser:
         self._expect(">")
         return tuple(args)
 
+    def _parse_qualified_type_name(self) -> str:
+        parts = [self._name()]
+        while self._accept("."):
+            parts.append(self._name())
+        return ".".join(parts)
+
     def _parse_type_argument(self) -> LangType:
         """Parse a type inside generic angle brackets."""
         token = self.current
@@ -163,8 +169,10 @@ class Parser:
         elif self._is_collection_type_keyword():
             base = self._parse_collection_type()
         elif token.kind is TokenKind.NAME:
-            self.index += 1
-            base = ClassType(token.text, self._parse_named_type_args())
+            base = ClassType(
+                self._parse_qualified_type_name(),
+                self._parse_named_type_args(),
+            )
         else:
             self._error(f"expected a type, found '{token.text}'")
         while self._is_operator("["):
@@ -245,16 +253,14 @@ class Parser:
                 return ArrayType(base)
             return base
         if token.kind is TokenKind.NAME:
-            self.index += 1
-            base = ClassType(token.text, self._parse_named_type_args())
+            base = ClassType(
+                self._parse_qualified_type_name(),
+                self._parse_named_type_args(),
+            )
             while self._is_operator("["):
                 self.index += 1
                 self._expect("]")
                 base = ArrayType(base)
-            if self.current.kind is not TokenKind.NAME:
-                raise CompileError(
-                    f"expected a type, found '{token.text}'", line=token.line
-                )
             return base
         self._error(f"expected a type, found '{token.text}'")
 
@@ -326,8 +332,10 @@ class Parser:
                 return ArrayType(collection_type)
             return collection_type
         if token.kind is TokenKind.NAME:
-            self.index += 1
-            base = ClassType(token.text, self._parse_named_type_args())
+            base = ClassType(
+                self._parse_qualified_type_name(),
+                self._parse_named_type_args(),
+            )
             while self._is_operator("["):
                 self.index += 1
                 self._expect("]")
@@ -527,7 +535,7 @@ class Parser:
                 self.index += 1
 
             member_type = self._parse_return_type()
-            member_name = self._name()
+            member_name = self._member_name()
             method_type_params = self._parse_type_parameters()
             if self._accept("("):
                 params: list[Param] = []

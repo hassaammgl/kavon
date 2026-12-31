@@ -1533,6 +1533,7 @@ class Codegen:
                     raise RuntimeError(
                         "internal compiler error: index assignment receiver"
                     )
+                value = self._emit_expr(statement.value, scope)
                 base = self._emit_lvalue_pointer(statement.receiver, scope)
                 data, length = self._sequence_parts_from_pointer(
                     base, receiver_type
@@ -1546,7 +1547,6 @@ class Codegen:
                     if isinstance(receiver_type, ListType)
                     else "array",
                 )
-                value = self._emit_expr(statement.value, scope)
                 pointer = self.builder.gep(data, [index])
                 if statement.ty is not None:
                     self._emit_drop_address(pointer, statement.ty)
@@ -1576,6 +1576,7 @@ class Codegen:
                     )
                     self._release_temps(mark)
                     return
+                value = self._emit_expr(statement.value, scope)
                 data, length = self._sequence_parts_from_pointer(
                     receiver, receiver_type
                 )
@@ -1588,12 +1589,12 @@ class Codegen:
                     if isinstance(receiver_type, ListType)
                     else "array",
                 )
-                value = self._emit_expr(statement.value, scope)
                 pointer = self.builder.gep(data, [index])
                 if statement.ty is not None:
                     self._emit_drop_address(pointer, statement.ty)
                 self.builder.store(value, pointer)
                 return
+            value = self._emit_expr(statement.value, scope)
             data, length = self._array_parts(
                 scope, statement.array, statement.array_length
             )
@@ -1604,7 +1605,6 @@ class Codegen:
                 statement.line,
                 self._index_kind(scope, statement.array),
             )
-            value = self._emit_expr(statement.value, scope)
             pointer = self.builder.gep(data, [index])
             if statement.ty is not None:
                 self._emit_drop_address(pointer, statement.ty)
@@ -3470,7 +3470,7 @@ class Codegen:
         return self.builder.load(temp)
 
     def _emit_constructor(
-        self, expression: Call, scope: dict[str, VarSlot]
+        self, expression: Call | MemberCall, scope: dict[str, VarSlot]
     ) -> ir.Value:
         if expression.constructor_class is None:
             raise RuntimeError("internal compiler error: missing constructor class")
@@ -3633,6 +3633,8 @@ class Codegen:
         self, expression: MemberCall, scope: dict[str, VarSlot]
     ) -> ir.Value:
         if expression.namespace_module is not None:
+            if expression.constructor_class is not None:
+                return self._emit_constructor(expression, scope)
             if expression.builtin_call is not None:
                 return self._emit_builtin_call(expression, scope)
             if expression.resolved_function is None:

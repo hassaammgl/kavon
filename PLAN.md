@@ -109,7 +109,13 @@ clarity or predictability, choose the simpler, more obvious rule.
    and 2C–2E in v0.19. Pillar 1E (memory-safety verification baseline) is
    implemented in v0.20 with native glibc/Valgrind/ASAN+UBSAN runs plus
    deterministic borrow/move property and lexer/parser/typechecker fuzz tests
-   (`tests/test_memory_safety.py`), and remains continuous.
+   (`tests/test_memory_safety.py`), and remains continuous. Pillar 3 is in
+   progress in v0.21: pure-Kavon generic LinkedList/Deque/PriorityQueue/
+   BinarySearchTree/OrderedMap/OrderedSet/ListIterator/MapIterator and generic
+   find/slice/take/sort/binarySearch/reverse algorithms plus qualified library
+   class types/constructors (`collections.Deque<int>`) are implemented;
+   closures-based filter/map/reduce, foreach/for-of syntax, balanced trees, and
+   deeper hash-table tuning remain.
 
 ## 3. Current Baseline (v0.1)
 

@@ -177,6 +177,9 @@ class MemberCall:
     builtin_call: str | None = field(
         default=None, init=False, compare=False, repr=False
     )
+    constructor_class: str | None = field(
+        default=None, init=False, compare=False, repr=False
+    )
     collection_method: str | None = field(
         default=None, init=False, compare=False, repr=False
     )
