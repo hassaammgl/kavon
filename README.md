@@ -507,7 +507,7 @@ int printShow<T>(ref T value) where T: Show { return value.show(); }
   intrinsics; user-facing algorithms are now writable with language-level
   generics and constraints without adding compiler special cases.
 
-#### Collections, containers, iterators, and algorithms (v0.21, Pillar 3 in progress)
+#### Collections, containers, iterators, and algorithms (v0.21, Pillar 3A complete; 3B/3C baselines)
 
 ```text
 import collections;

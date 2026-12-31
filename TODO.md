@@ -104,11 +104,31 @@
 - [x] **Intrinsic boundary:** kept built-in `list`/`map`/`set`/`stack`/`queue`/`object` storage/allocation/copy/hash/libm/C runtime operations as true runtime intrinsics (documented in README/PLAN); user-facing algorithms now expressed with language-level generics and constraints rather than new compiler special cases.
 - [x] **Tests/docs:** added `tests/test_stdlib_generics.py` (5 tests) covering int/string/float lists, constraint rejections, map/stack/queue helpers, and native `MALLOC_CHECK_=3` build; README/PLAN/TODO updated; full suite 713 passing.
 
-### Pillar 3 — Complete collections, iterators, and algorithms (in progress v0.21)
-- [~] **Missing containers after generics (v0.21):** pure-Kavon generic `collections.LinkedList<T>` (list-backed sequence), `collections.Deque<T>` (double-ended push/pop both ends), `collections.PriorityQueue<T>` (binary min-heap, `Ordered + Copy`), and `collections.BinarySearchTree<T>` (indexed-node BST: insert/contains/min/max/remove/in-order toList, `Ordered + Equatable + Copy`) implemented in `src/kavon/stdlib/collections.kav`, including `Clone` where element constraints allow, bounds/empty runtime checks through underlying collections, factories (`newDeque`, `newLinkedList`, `newPriorityQueue`, `newBinarySearchTree`), and qualified library class types/constructors (`collections.Deque<int>`). Balanced tree variants (AVL/red-black) remain.
-- [~] **Map/set iteration + iterators (v0.21):** deterministic insertion-order `collections.OrderedMap<K,V>` and `collections.OrderedSet<T>` (keys/values/entries/contains/remove/clear/clone; built-in `map`/`set` remain documented unordered); `collections.ListIterator<T>` and `collections.MapIterator<K,V>` iterator protocol (`hasNext`, `next`, `key`/`value`, `peek`, `reset`, `remaining`) owning detached snapshots so original mutation does not invalidate/affect iteration. `foreach`/for-of syntax and integrated flow-sensitive iterator invalidation remain (§5.5).
-- [~] **Standard algorithms (v0.21):** generic `find`, `contains`, `indexOf`, `slice`, `take`, `sort` (stable insertion sort; `Ordered + Copy`), `binarySearch`, `reverse`, `sumWith`, `maxValue`, `firstOr`, `mapContains`, `mapGetOr`, `stackPeekOr`, `queuePeekOr` in the generic `collections` stdlib, tested on ints/floats/strings; `filter`/`map`/`reduce` callbacks await function types/closures (§5.5) and broader algorithms remain.
-- [~] **Hash table improvements (v0.21):** ordered wrappers provide deterministic/insertion-order option; built-in `map`/`set` unaffected/documented unordered; stress tests cover large growth/rehash/removal/clone/clear/drop (`tests/test_pillar3_collections.py`) and run under glibc/Valgrind/ASAN+UBSAN (v0.20 memory matrix); deeper collision/load-factor tuning can continue in Pillar 6.
+### Pillar 3 — Complete collections, iterators, and algorithms (split into sequential sub-batches)
+
+> Do **not** implement Pillar 3 all at once. Each sub-batch below must finish
+> with tests, memory-safety verification (where applicable), and docs before
+> the next starts. 3A completed v0.21; 3B/3C have v0.21 baselines and remaining
+> work; 3D is next after them.
+
+#### Pillar 3A — Generic container library foundations (completed v0.21)
+- [x] **Pure-Kavon generic containers (v0.21):** `collections.LinkedList<T>` (list-backed sequence), `collections.Deque<T>` (push/pop both ends), `collections.PriorityQueue<T>` (binary min-heap, `Ordered + Copy`), `collections.BinarySearchTree<T>` (index-based nodes: insert/contains/min/max/remove/in-order toList; `Ordered + Equatable + Copy`), `collections.OrderedMap<K,V>`, `collections.OrderedSet<T>`, `collections.MapEntry<K,V>`; factories (`newDeque`, `newLinkedList`, `newPriorityQueue`, `newBinarySearchTree`, `newOrderedMap`, `newOrderedSet`).
+- [x] **Ownership/lifecycle/errors/access:** derived `Clone` where element constraints allow; owning list/map field drop and move semantics; runtime bounds/empty errors through underlying intrinsics; qualified library class type/constructor support (`collections.Deque<int>`, `collections.Deque<int>(...)`) enabling stdlib classes from root.
+- [x] **Tests/docs:** `tests/test_pillar3_collections.py` container/ordered/iterator/stress tests; containers added to `tests/test_memory_safety.py` glibc/Valgrind/ASAN+UBSAN matrix; README/PLAN/TODO updated. Also fixed index-assignment pointer-invalidation memory-corruption bug found by recursive BST insert.
+
+#### Pillar 3B — Iteration and iterator protocol (in progress, v0.21 baseline)
+- [x] **Ordered/deterministic iteration baseline (v0.21):** `OrderedMap`/`OrderedSet` preserve insertion order and expose `keys`/`values`/`entries`; built-in `map`/`set` remain documented unordered.
+- [x] **Iterator wrapper baseline (v0.21):** `ListIterator<T>` (`hasNext`/`next`/`peek`/`reset`/`remaining`) and `MapIterator<K,V>` (`hasNext`/`key`/`value`/`next`/`reset`/`remaining`) with detached snapshot ownership so original mutation does not affect active iteration.
+- [ ] **Iteration syntax/protocol integration:** decide/implement `foreach`/for-of syntax or official iterator protocol for all collections (list/map/set/stack/queue/object/ordered/containers), keys/values/entries deterministic semantics, flow-sensitive mutation/borrow invalidation rules, iterator ownership/borrow/drop tests, docs/examples.
+
+#### Pillar 3C — Standard generic algorithms (in progress, v0.21 baseline)
+- [x] **Callback-free algorithm baseline (v0.21):** generic `find`, `contains`, `indexOf`, `slice`, `take`, `sort` (stable insertion sort; `Ordered + Copy`), `binarySearch`, `reverse`, `sumWith`, `maxValue`, `firstOr`, `mapContains`, `mapGetOr`, `stackPeekOr`, `queuePeekOr`; tests on ints/floats/strings; memory-safety matrix clean.
+- [ ] **Full algorithms + callbacks:** `filter`, `map`, `reduce`/fold, predicate `find`/`any`/`all`, sort policies/variants, slicing/take edge/error cases; ownership-aware borrow/move semantics; requires function types/closures (§5.5) or approved callback interface design; tests primitives/strings/classes/nested collections with no leaks/double frees.
+
+#### Pillar 3D — Balanced trees and hash-table robustness (pending)
+- [ ] **Balanced tree/tree-backed containers:** AVL/red-black (or documented alternative) with insert/remove/lookup/ordered iteration/ownership/drop/clone; tree-backed ordered map/set options.
+- [ ] **Hash-table robustness/tuning:** collision/load-factor stress tests, growth/remove/rehash/clone/drop under native memory checks, deterministic/ordered option documented clearly vs built-in unordered map/set, performance/memory comparisons and benchmarks.
+- [ ] **Tests/docs:** randomized tree/hash operation sequences against reference models, ownership/lifecycle/borrow/move tests, native memory-safety verification, benchmarks/docs updated.
 
 ### Pillar 4 — Error handling (`optional<T>` / `expected<T, E>`)
 - [ ] **Design + implement §2:** type syntax and constructors/inspection/extraction (`is_some`/`unwrap`/`value`/`error` etc., no `match`/pattern matching), propagation operator if approved, no silent discard of error results.
@@ -134,7 +154,7 @@
 ### Recommended implementation sequence (review-aligned)
 1. Pillar 1 — complete memory safety (1A–1E done; 1E continuous verification baseline v0.20).
 2. Pillar 2 — proper generics.
-3. Pillar 3 — complete collections/iterators/algorithms.
+3. Pillar 3 — complete collections/iterators/algorithms in batches: 3A container foundations (completed v0.21), 3B iteration/iterator protocol, 3C standard algorithms/callbacks, 3D balanced trees + hash-table robustness.
 4. Pillar 4 — `optional`/`expected` error handling.
 5. Pillar 5 — systems capabilities (file I/O, C FFI, allocators, platform APIs, concurrency, cross-compilation, JS-style modules).
 6. Pillar 6 — performance validation and compiler hardening.
