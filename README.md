@@ -1,6 +1,6 @@
 # Kavon
 
-Version 0.19.1 of a low-level programming language with Rust-like safety,
+Version 0.20 of a low-level programming language with Rust-like safety,
 C++/JavaScript-style syntax, and native code generation through LLVM
 (`llvmlite`).
 
@@ -55,7 +55,7 @@ uv run kavon run basics.kav
 # 40
 ```
 
-## Current language (v0.19)
+## Current language (v0.20)
 
 ### Types
 
@@ -507,6 +507,23 @@ int printShow<T>(ref T value) where T: Show { return value.show(); }
   intrinsics; user-facing algorithms are now writable with language-level
   generics and constraints without adding compiler special cases.
 
+#### Memory-safety verification (v0.20, Pillar 1E)
+
+- `tests/test_memory_safety.py` continuously verifies memory safety on native
+  binaries for strings, fixed arrays, partial moves, dynamic collections
+  (`list`/`map`/`set`/`stack`/`queue`/`object`), classes with `Clone`/`Drop`,
+  local/returned references/lifetimes, generics, and implicit-void cleanup:
+  - glibc `MALLOC_CHECK_=3` + `MALLOC_PERTURB_`
+  - Valgrind memcheck (`--leak-check=full`, definite leaks/errors fail);
+    automatically skipped if Valgrind is unavailable/unusable on the host
+  - clang ASAN+UBSAN (`-fsanitize=address,undefined`, leak detection, UBSAN halt)
+- `kavon.native.build_sanitized_executable(source, output, ...)` compiles the
+  generated LLVM IR with clang sanitizers for repeatable local/CI checks.
+- Deterministic borrow-overlap/read-write matrices, partial-move state-sequence
+  property tests (60 seeded sequences), and 200-case lexer/parser/typechecker
+  fuzz checks ensure malformed input raises only `CompileError`, never internal
+  crashes.
+
 ### Libraries
 
 Libraries are imported by name and accessed through their namespace:
@@ -930,7 +947,7 @@ imports, maps/sets iteration syntax, and a larger standard library. Generic
 functions (Pillar 2A) were added in v0.17, generic classes/constructors/
 methods (Pillar 2B) in v0.18, and interfaces/constraints, generic methods, and
 generic collections stdlib helpers (Pillar 2C–2E) in v0.19. Standalone
-native executables, the LLVM IR optimization pipeline, and the first C++/Rust
+native executables, the LLVM IR optimization pipeline, memory-safety verification (glibc/Valgrind/ASAN+UBSAN + borrow/move properties/fuzzing), and the first C++/Rust
 benchmark suite are implemented; further optimizations, cross-compilation/static
 linking, and memory-heavy benchmarks remain open.
 
@@ -964,7 +981,7 @@ src/kavon/
   (src/mylang/ is a legacy compatibility shim for the old package/CLI name)
 basics.kav              demo of the basics + libraries
 tour.kav                end-to-end tour of current features
-showcase.kav            v0.19-style program using ownership, borrows, classes, collections, chains
+showcase.kav            v0.20-style program using ownership, borrows, classes, collections, chains
 demo/                  working multi-file Library Management CLI using all current features
 example.kav             v0.1-style example
 TODO.md                detailed remaining-work checklist with sub-todos

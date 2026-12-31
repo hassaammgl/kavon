@@ -1,6 +1,6 @@
 # TODO — Remaining Work
 
-> Status: **Kavon v0.19.1** — 714 tests passing. Plan and approved decisions live in
+> Status: **Kavon v0.20.0** — 722 tests passing. Plan and approved decisions live in
 > [`PLAN.md`](PLAN.md); benchmark details live in [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md).
 >
 > Legend: `[ ]` pending, `[~]` partially done, `[x]` done, **Decision** = ask the user and get
@@ -55,9 +55,10 @@
 - [x] **Implementation/codegen:** typechecker validates trait/lifecycle signatures, Copy safety, Drop/Clone requirements, and hook dispatch; codegen adds hidden live flags for custom-Drop classes so moved-from values skip hooks (once-only), initializes live flags in constructors/clones, runs hooks at scope exit/overwrite/return/loop/temporary/collection-array-map element cleanup, dispatches custom clone hooks through nested fields and collections, supports `void` functions/methods and `return;`.
 - [x] **Tests/docs:** `tests/test_lifecycle_traits.py` (15 tests) covers Copy semantics/rejections, derived/custom Clone, Clone/Drop validation, Drop once-only for moves/returns/params/overwrites/scopes, nested drop order, list/array/map elements, nested custom clone dispatch, explicit drop call rejection, void functions/methods, LLVM verification, and native `MALLOC_CHECK_=3` build check; README/PLAN/TODO updated; full suite 656 passing.
 
-#### Pillar 1E — Memory-safety verification (continuous across 1A–1D)
-- [ ] Borrow-checker test matrix/property tests/fuzzing; ASAN/UBSAN/valgrind/glibc double-free/leak checks on native binaries for strings/collections/classes/arrays/partial moves/refs.
-- [ ] Ensure all previous tests pass after each sub-batch; update docs/PLAN/TODO status; do not start next sub-batch until current sub-batch is complete and verified.
+#### Pillar 1E — Memory-safety verification (completed baseline v0.20, continuous)
+- [x] **Borrow/ownership property + fuzz checks:** deterministic borrow-overlap matrix (class fields/fixed arrays/lists × read-only/mutable × read/write), partial-move state-sequence property test (60 seeded sequences), and 200-case seeded lexer/parser/typechecker fuzz asserting only `CompileError` (no internal crashes) in `tests/test_memory_safety.py`.
+- [x] **Native memory-safety matrix:** representative native binaries for strings, fixed arrays, partial moves, collections (`list`/`map`/`set`/`stack`/`queue`/`object` with Clone/Drop classes), local/returned refs/lifetimes, generics, and implicit-void drops run under glibc `MALLOC_CHECK_=3`/`MALLOC_PERTURB_`, Valgrind memcheck (`--leak-check=full`, definite leaks/errors fail), and clang ASAN+UBSAN (`-fsanitize=address,undefined`, leak detection + UBSAN halt on error). Added `build_sanitized_executable()` in `native.py` for reusable sanitizer builds.
+- [x] All previous tests pass; memory-safety test module runs continuously in pytest (`uv run pytest tests/test_memory_safety.py`); docs/PLAN/TODO updated.
 
 ### Pillar 2 — Proper generics before specialized containers (split into sequential sub-batches)
 
@@ -131,7 +132,7 @@
 - [ ] **Documentation sync:** keep README/PLAN/TODO/benchmarks consistent; mark honest status (experimental, not production-ready) and update as pillars complete (§11).
 
 ### Recommended implementation sequence (review-aligned)
-1. Pillar 1 — complete memory safety.
+1. Pillar 1 — complete memory safety (1A–1E done; 1E continuous verification baseline v0.20).
 2. Pillar 2 — proper generics.
 3. Pillar 3 — complete collections/iterators/algorithms.
 4. Pillar 4 — `optional`/`expected` error handling.
@@ -324,7 +325,7 @@
 - [ ] Allow borrowing temporaries/fields/index chains beyond current restrictions if approved; define temporary lifetimes.
 - [ ] Decide whether references may be stored in class fields/arrays (likely later with lifetimes).
 - [ ] Audit borrow handling in all builtins/methods; add error tests for edge combinations.
-- [ ] Run sanitizers/valgrind/fuzz tests on generated native binaries for memory errors.
+- [x] Run sanitizers/valgrind/fuzz tests on generated native binaries for memory errors (v0.20, `tests/test_memory_safety.py`).
 
 ---
 
@@ -509,8 +510,8 @@ namespace imports stay supported for backward compatibility.
 - [ ] Add column numbers to diagnostics (and file names for root errors?) while preserving existing line-number API/tests or updating them deliberately.
 - [ ] Improve error messages: suggestions (`use clone(x)`, `did you mean ...`), notes, multi-line spans, context lines.
 - [ ] Add error-code catalog and tests for every diagnostic.
-- [ ] Add fuzz/differential tests for lexer/parser/typechecker; property tests for ownership/borrow soundness.
-- [ ] Memory-safety test runs under ASAN/valgrind/glibc checks for native binaries (strings, arrays, classes, optional/expected, collections).
+- [~] Seeded property/fuzz baseline added in v0.20 (`tests/test_memory_safety.py`); broader corpus/differential/CI fuzzing remains Pillar 6.
+- [~] ASAN/UBSAN/Valgrind/glibc checks for current native features done v0.20 (strings, arrays, classes, partial moves, refs, collections, generics); optional/expected runs follow Pillar 4.
 - [ ] Ensure compiler itself fails gracefully on malformed UTF-8/input files, huge files, deep nesting (recursion limits).
 - [ ] Coverage reporting and CI for tests + benchmarks (separate job/manual).
 

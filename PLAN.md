@@ -106,7 +106,10 @@ clarity or predictability, choose the simpler, more obvious rule.
    2C interfaces/traits/constraints, 2D generic methods/inference hardening,
    2E stdlib/collections migration — each ending with tests and docs before the
    next starts (TODO Pillar 2A–2E). 2A is implemented in v0.17, 2B in v0.18,
-   and 2C–2E in v0.19.
+   and 2C–2E in v0.19. Pillar 1E (memory-safety verification baseline) is
+   implemented in v0.20 with native glibc/Valgrind/ASAN+UBSAN runs plus
+   deterministic borrow/move property and lexer/parser/typechecker fuzz tests
+   (`tests/test_memory_safety.py`), and remains continuous.
 
 ## 3. Current Baseline (v0.1)
 

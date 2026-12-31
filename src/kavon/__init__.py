@@ -2,7 +2,7 @@
 
 from .driver import compile_to_llvm, run
 from .errors import BuildError, CompileError
-from .native import build_executable, emit_object
+from .native import build_executable, build_sanitized_executable, emit_object
 
 __all__ = [
     "BuildError",
@@ -12,4 +12,4 @@ __all__ = [
     "emit_object",
     "run",
 ]
-__version__ = "0.19.1"
+__version__ = "0.20.0"

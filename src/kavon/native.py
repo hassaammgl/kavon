@@ -62,6 +62,66 @@ def emit_object(
         raise BuildError(f"LLVM object emission failed: {error}") from None
 
 
+def build_sanitized_executable(
+    source: str,
+    output: str | Path,
+    base_dir: str | Path | None = None,
+    opt_level: int = 1,
+    sanitizers: tuple[str, ...] = ("address", "undefined"),
+) -> Path:
+    """Compile and link a native binary with clang memory/UB sanitizers."""
+    if opt_level not in (0, 1, 2, 3):
+        raise BuildError(f"invalid optimization level: {opt_level}")
+    output_path = Path(output)
+    if output_path.exists() and output_path.is_dir():
+        raise BuildError(f"output path is a directory: {output_path}")
+    clang = shutil.which("clang")
+    if clang is None:
+        raise BuildError(
+            "clang is required for sanitizer builds (install clang)"
+        )
+    ir_text = compile_to_llvm(source, base_dir=base_dir)
+    with tempfile.TemporaryDirectory(prefix="mylang-sanitize-") as temp_dir:
+        ir_path = Path(temp_dir) / "program.ll"
+        ir_path.write_text(ir_text)
+        command = [
+            clang,
+            f"-O{opt_level}",
+            "-g",
+            "-fno-omit-frame-pointer",
+            f"-fsanitize={','.join(sanitizers)}",
+            "-Wno-override-module",
+            str(ir_path),
+            "-o",
+            str(output_path),
+            "-lm",
+        ]
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except OSError as error:
+            raise BuildError(
+                f"could not run sanitizer compiler '{clang}': "
+                f"{error.strerror or error}"
+            ) from None
+        except subprocess.TimeoutExpired:
+            raise BuildError("sanitizer compiler timed out") from None
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        suffix = f": {detail}" if detail else ""
+        raise BuildError(f"sanitizer build failed{suffix}")
+    if not output_path.is_file():
+        raise BuildError(
+            "sanitizer build did not produce the output file: "
+            f"{output_path}"
+        )
+    return output_path
+
+
 def build_executable(
     source: str,
     output: str | Path,
