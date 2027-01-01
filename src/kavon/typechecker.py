@@ -25,6 +25,7 @@ from .ast_nodes import (
     FieldAssign,
     FloatLiteral,
     For,
+    ForOf,
     Function,
     GenericClassInstance,
     GenericInstance,
@@ -81,6 +82,7 @@ from .generic_support import (
     GenericSupportMixin,
     InterfaceInfo,
 )
+from .iteration import IterationTypeCheckMixin
 
 ConstValue = int | float | bool | str
 Termination = str | None
@@ -231,7 +233,7 @@ def function_codegen_name(module_name: str, name: str) -> str:
     return "main" if name == "main" else f"$fn${name}"
 
 
-class TypeChecker(GenericSupportMixin):
+class TypeChecker(GenericSupportMixin, IterationTypeCheckMixin):
     def __init__(self, compilation: Compilation) -> None:
         self.compilation = compilation
 
@@ -2946,6 +2948,9 @@ class TypeChecker(GenericSupportMixin):
                 self._loop_states.pop()
             self._merge_loop_result(scope, body_scope, frame)
             return None
+
+        if isinstance(statement, ForOf):
+            return self._check_for_of_statement(statement, scope, return_type)
 
         if isinstance(statement, For):
             for_scope = self._clone_scope(scope)

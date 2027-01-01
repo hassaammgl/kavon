@@ -234,6 +234,47 @@ MEMORY_PROGRAMS = {
         ),
         "2 1 true a 2 3 1\n",
     ),
+    "for_of_iteration_cleanup": (
+        dedent(
+            """\
+            import io;
+            import string;
+            import collections;
+            int main() {
+                list<string> words = ["a", "bb", "ccc"];
+                rw int total = 0;
+                for (string w of words) {
+                    if (w == "bb") {
+                        continue;
+                    }
+                    total += string.length(w);
+                }
+                rw list<string> copies = [];
+                for (rw string w of words) {
+                    copies.push(clone(w));
+                }
+                for (string copy of copies) {
+                    total += string.length(copy);
+                }
+                rw collections.OrderedMap<string, int> m = collections.newOrderedMap();
+                m.set("a", 1);
+                m.set("b", 2);
+                for (collections.MapEntry<string, int> entry of m) {
+                    total += entry.value;
+                }
+                rw collections.Deque<int> d = collections.newDeque();
+                d.pushBack(1);
+                d.pushFront(2);
+                for (int x of d) {
+                    total += x;
+                }
+                io.print(total);
+                return 0;
+            }
+            """
+        ),
+        "16\n",
+    ),
 }
 
 

@@ -344,6 +344,25 @@ class For:
     line: int
 
 
+@dataclass(slots=True)
+class ForOf:
+    name: str
+    var_type: LangType | None
+    mutable: bool
+    iterable: Expr
+    body: list[Stmt]
+    line: int
+    element_type: LangType | None = field(
+        default=None, init=False, compare=False, repr=False
+    )
+    iterable_kind: str | None = field(
+        default=None, init=False, compare=False, repr=False
+    )
+    iterator_type: LangType | None = field(
+        default=None, init=False, compare=False, repr=False
+    )
+
+
 Stmt: TypeAlias = (
     Return
     | Let
@@ -359,6 +378,7 @@ Stmt: TypeAlias = (
     | If
     | While
     | For
+    | ForOf
 )
 
 

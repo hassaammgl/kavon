@@ -114,8 +114,10 @@ clarity or predictability, choose the simpler, more obvious rule.
    (completed v0.21: pure-Kavon LinkedList/Deque/PriorityQueue/
    BinarySearchTree/OrderedMap/OrderedSet, qualified library class
    types/constructors; baseline ListIterator/MapIterator and callback-free
-   algorithms), 3B iteration/iterator protocol integration (`foreach`/for-of
-   syntax, invalidation/ownership rules), 3C full standard algorithms
+   algorithms), 3B iteration/iterator protocol integration (completed v0.22:
+   `for (x of ...)`/typed/`rw` loops over arrays/collections/iterator protocol,
+   read-borrow invalidation, owning element cleanup; `foreach` synonym syntax
+   remains optional), 3C full standard algorithms
    (`filter`/`map`/`reduce` callbacks/function types, sort policies, slicing),
    and 3D balanced trees + hash-table robustness/tuning.
 

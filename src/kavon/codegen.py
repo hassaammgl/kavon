@@ -25,6 +25,7 @@ from .ast_nodes import (
     FieldAssign,
     FloatLiteral,
     For,
+    ForOf,
     Function,
     If,
     IncDec,
@@ -44,6 +45,7 @@ from .ast_nodes import (
     While,
 )
 from .loader import Compilation, ModuleUnit
+from .iteration import IterationCodegenMixin
 from .typesys import (
     FLOAT_TYPES,
     INT_BITS,
@@ -132,7 +134,7 @@ class LoopTargets:
     continue_keep_depth: int
 
 
-class Codegen:
+class Codegen(IterationCodegenMixin):
     def __init__(self) -> None:
         self.module = ir.Module(name="main")
         self.functions: dict[str, ir.Function] = {}
@@ -1650,6 +1652,10 @@ class Codegen:
 
         if isinstance(statement, While):
             self._emit_while(statement, scope)
+            return
+
+        if isinstance(statement, ForOf):
+            self._emit_for_of(statement, scope)
             return
 
         if isinstance(statement, For):

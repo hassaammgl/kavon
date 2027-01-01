@@ -1,6 +1,6 @@
 # Kavon
 
-Version 0.21 of a low-level programming language with Rust-like safety,
+Version 0.22 of a low-level programming language with Rust-like safety,
 C++/JavaScript-style syntax, and native code generation through LLVM
 (`llvmlite`).
 
@@ -55,7 +55,7 @@ uv run kavon run basics.kav
 # 40
 ```
 
-## Current language (v0.21)
+## Current language (v0.22)
 
 ### Types
 
@@ -507,7 +507,7 @@ int printShow<T>(ref T value) where T: Show { return value.show(); }
   intrinsics; user-facing algorithms are now writable with language-level
   generics and constraints without adding compiler special cases.
 
-#### Collections, containers, iterators, and algorithms (v0.21, Pillar 3A complete; 3B/3C baselines)
+#### Collections, containers, iterators, and algorithms (v0.22, Pillar 3A–3B complete; 3C baseline)
 
 ```text
 import collections;
@@ -545,11 +545,18 @@ int main() {
 - Deterministic ordered collections: `OrderedMap<K,V>` and `OrderedSet<T>` preserve
   insertion order and expose `keys`/`values`/`entries` (MapEntry<K,V>), while
   built-in `map`/`set` are documented unordered.
-- Iterator protocol: `ListIterator<T>` (`hasNext`/`next`/`peek`/`reset`/`remaining`)
-  and `MapIterator<K,V>` (`hasNext`/`key`/`value`/`next`/`reset`/`remaining`).
-  Iterators own detached snapshots/lists, so mutating the original collection does
-  not affect or invalidate an active iterator. `foreach`/for-of syntax is not yet
-  implemented.
+- Iterator protocol and `for ... of`: `for (int x of values)` (typed),
+  `for (x of values)` (inferred), and `for (rw int x of values)` (mutable loop
+  variable). Works on fixed arrays, `list`, `set`, `stack`, `queue` (elements),
+  `map`/`object` (keys), and custom classes exposing `hasNext()`/`next()` or an
+  `iterator()` factory. Owning elements are cloned per iteration and dropped at
+  iteration end; `break`/`continue`/`return` clean up correctly. Iterating an
+  lvalue collection read-borrows it for the loop, so mutating/moving it inside
+  the body is a compile error and it becomes mutable again after the loop.
+  Stdlib containers expose `iterator()`; `ListIterator<T>` and `MapIterator<K,V>`
+  own detached snapshots/lists, so mutating the original collection does not
+  affect active iteration. Built-in `map`/`set` iteration order is unordered;
+  `OrderedMap`/`OrderedSet`/`BinarySearchTree` iterate deterministically.
 - Generic algorithms: `find`, `contains`, `indexOf`, `slice`, `take`, `sort`,
   `binarySearch`, `reverse`, `sumWith`, `maxValue`, `firstOr`, `mapContains`,
   `mapGetOr`, `stackPeekOr`, `queuePeekOr`. `filter`/`map`/`reduce` callbacks wait
@@ -1039,7 +1046,7 @@ src/kavon/
   (src/mylang/ is a legacy compatibility shim for the old package/CLI name)
 basics.kav              demo of the basics + libraries
 tour.kav                end-to-end tour of current features
-showcase.kav            v0.21-style program using ownership, borrows, classes, collections, chains
+showcase.kav            v0.22-style program using ownership, borrows, classes, collections, chains
 demo/                  working multi-file Library Management CLI using all current features
 example.kav             v0.1-style example
 TODO.md                detailed remaining-work checklist with sub-todos

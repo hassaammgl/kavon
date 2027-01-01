@@ -23,6 +23,7 @@ from .ast_nodes import (
     FieldDecl,
     FloatLiteral,
     For,
+    ForOf,
     Function,
     If,
     Import,
@@ -614,10 +615,47 @@ class Parser:
         self._expect(")")
         return While(condition, self._parse_block(), line)
 
-    def _parse_for(self) -> For:
+    def _try_parse_for_of(self, line: int) -> ForOf | None:
+        saved = self.index
+        try:
+            mutable = False
+            if self._is_keyword("rw") or self._is_keyword("ro"):
+                mutable = self.current.text == "rw"
+                self.index += 1
+            if (
+                self.current.kind is TokenKind.NAME
+                and self._peek().kind is TokenKind.NAME
+                and self._peek().text == "of"
+            ):
+                name = self._name()
+                self.index += 1
+                iterable = self._parse_expression()
+                self._expect(")")
+                body = self._parse_block()
+                return ForOf(name, None, mutable, iterable, body, line)
+            var_type = self._parse_variable_type()
+            name = self._name()
+            if not (
+                self.current.kind is TokenKind.NAME
+                and self.current.text == "of"
+            ):
+                raise CompileError("not a for-of loop", line=line)
+            self.index += 1
+            iterable = self._parse_expression()
+            self._expect(")")
+            body = self._parse_block()
+            return ForOf(name, var_type, mutable, iterable, body, line)
+        except CompileError:
+            self.index = saved
+            return None
+
+    def _parse_for(self) -> For | ForOf:
         line = self.current.line
         self._expect("for")
         self._expect("(")
+        for_of = self._try_parse_for_of(line)
+        if for_of is not None:
+            return for_of
 
         init: Stmt | None = None
         if not self._is_operator(";"):

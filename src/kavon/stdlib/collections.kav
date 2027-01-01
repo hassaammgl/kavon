@@ -153,6 +153,7 @@ class Deque<T> implements Clone where T: Clone {
     bool isEmpty() { return items.length == 0; }
     rw void clear() { items.clear(); }
     list<T> toList() { return clone(items); }
+    ListIterator<T> iterator() { return listIterator<T>(clone(items)); }
 }
 
 Deque<T> newDeque<T>() where T: Clone {
@@ -188,6 +189,7 @@ class LinkedList<T> implements Clone where T: Clone, Equatable {
     bool isEmpty() { return items.length == 0; }
     rw void clear() { items.clear(); }
     list<T> toList() { return clone(items); }
+    ListIterator<T> iterator() { return listIterator<T>(clone(items)); }
     bool contains(T value) {
         for (rw int i = 0; i < items.length; i++) {
             if (items[i] == value) { return true; }
@@ -321,6 +323,8 @@ class BinarySearchTree<T> implements Clone where T: Ordered, Equatable, Copy {
         return out;
     }
 
+    ListIterator<T> iterator() { return listIterator<T>(toList()); }
+
     rw bool remove(T value) {
         if (!contains(value)) { return false; }
         rw list<T> kept = [];
@@ -346,7 +350,7 @@ BinarySearchTree<T> newBinarySearchTree<T>() where T: Ordered, Equatable, Copy {
     return BinarySearchTree<T>(emptyValues, emptyLeft, emptyRight, -1);
 }
 
-class MapEntry<K, V> where K: Clone, V: Clone {
+class MapEntry<K, V> implements Clone where K: Clone, V: Clone {
     K key;
     V value;
 }
@@ -405,6 +409,11 @@ class OrderedMap<K, V> implements Clone where K: Equatable, Clone, V: Clone {
     int length() { return data.length; }
     bool isEmpty() { return data.length == 0; }
     rw void clear() { data.clear(); order.clear(); }
+    ListIterator<MapEntry<K, V>> iterator() {
+        return listIterator<MapEntry<K, V>>(entries());
+    }
+    ListIterator<K> keysIterator() { return listIterator<K>(keys()); }
+    ListIterator<V> valuesIterator() { return listIterator<V>(values()); }
 }
 
 OrderedMap<K, V> newOrderedMap<K, V>() where K: Equatable, Clone, V: Clone {
@@ -443,6 +452,7 @@ class OrderedSet<T> implements Clone where T: Equatable, Clone {
     int length() { return data.length; }
     bool isEmpty() { return data.length == 0; }
     rw void clear() { data.clear(); order.clear(); }
+    ListIterator<T> iterator() { return listIterator<T>(values()); }
 }
 
 OrderedSet<T> newOrderedSet<T>() where T: Equatable, Clone {

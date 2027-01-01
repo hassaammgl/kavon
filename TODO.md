@@ -1,6 +1,6 @@
 # TODO — Remaining Work
 
-> Status: **Kavon v0.21.0** — 740 tests passing (including 10 benchmark validation tests). Plan and approved decisions live in
+> Status: **Kavon v0.22.0** — 749 tests passing. Plan and approved decisions live in
 > [`PLAN.md`](PLAN.md); benchmark details live in [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md).
 >
 > Legend: `[ ]` pending, `[~]` partially done, `[x]` done, **Decision** = ask the user and get
@@ -116,10 +116,10 @@
 - [x] **Ownership/lifecycle/errors/access:** derived `Clone` where element constraints allow; owning list/map field drop and move semantics; runtime bounds/empty errors through underlying intrinsics; qualified library class type/constructor support (`collections.Deque<int>`, `collections.Deque<int>(...)`) enabling stdlib classes from root.
 - [x] **Tests/docs:** `tests/test_pillar3_collections.py` container/ordered/iterator/stress tests; containers added to `tests/test_memory_safety.py` glibc/Valgrind/ASAN+UBSAN matrix; README/PLAN/TODO updated. Also fixed index-assignment pointer-invalidation memory-corruption bug found by recursive BST insert.
 
-#### Pillar 3B — Iteration and iterator protocol (in progress, v0.21 baseline)
+#### Pillar 3B — Iteration and iterator protocol (completed v0.22)
 - [x] **Ordered/deterministic iteration baseline (v0.21):** `OrderedMap`/`OrderedSet` preserve insertion order and expose `keys`/`values`/`entries`; built-in `map`/`set` remain documented unordered.
 - [x] **Iterator wrapper baseline (v0.21):** `ListIterator<T>` (`hasNext`/`next`/`peek`/`reset`/`remaining`) and `MapIterator<K,V>` (`hasNext`/`key`/`value`/`next`/`reset`/`remaining`) with detached snapshot ownership so original mutation does not affect active iteration.
-- [ ] **Iteration syntax/protocol integration:** decide/implement `foreach`/for-of syntax or official iterator protocol for all collections (list/map/set/stack/queue/object/ordered/containers), keys/values/entries deterministic semantics, flow-sensitive mutation/borrow invalidation rules, iterator ownership/borrow/drop tests, docs/examples.
+- [x] **Iteration syntax/protocol integration (v0.22):** `for (x of collection)` (inferred) and `for (TYPE x of collection)` (typed, optional `ro`/`rw` for mutable loop variable) parsed as `ForOf`; works over fixed arrays, `list`, `set`, `stack`, `queue`, `map` keys, `object` keys, and custom class iterator protocol (direct `hasNext()`/`next()` or `iterator()` factory returning such an object); `ListIterator`/`MapIterator` and stdlib containers expose `iterator()`/keys/values helpers (`Deque`/`LinkedList`/`BinarySearchTree`/`OrderedMap`/`OrderedSet`); owning elements cloned per iteration, loop variable dropped per iteration, break/continue/return cleanup verified under glibc/Valgrind/ASAN+UBSAN; lvalue collection sources are read-borrowed for the loop so mutation/move conflicts reporting (`cannot change 'xs' while it is borrowed`/`cannot move ...`) and source can be mutated after loop; typed mismatch/duplicate variable/non-iterable diagnostics; tests in `tests/test_iteration_protocol.py` (7) + `tests/test_memory_safety.py` for-of program.
 
 #### Pillar 3C — Standard generic algorithms (in progress, v0.21 baseline)
 - [x] **Callback-free algorithm baseline (v0.21):** generic `find`, `contains`, `indexOf`, `slice`, `take`, `sort` (stable insertion sort; `Ordered + Copy`), `binarySearch`, `reverse`, `sumWith`, `maxValue`, `firstOr`, `mapContains`, `mapGetOr`, `stackPeekOr`, `queuePeekOr`; tests on ints/floats/strings; memory-safety matrix clean.
@@ -154,7 +154,7 @@
 ### Recommended implementation sequence (review-aligned)
 1. Pillar 1 — complete memory safety (1A–1E done; 1E continuous verification baseline v0.20).
 2. Pillar 2 — proper generics.
-3. Pillar 3 — complete collections/iterators/algorithms in batches: 3A container foundations (completed v0.21), 3B iteration/iterator protocol, 3C standard algorithms/callbacks, 3D balanced trees + hash-table robustness.
+3. Pillar 3 — complete collections/iterators/algorithms in batches: 3A container foundations (v0.21), 3B iteration/iterator protocol (v0.22), 3C standard algorithms/callbacks, 3D balanced trees + hash-table robustness.
 4. Pillar 4 — `optional`/`expected` error handling.
 5. Pillar 5 — systems capabilities (file I/O, C FFI, allocators, platform APIs, concurrency, cross-compilation, JS-style modules).
 6. Pillar 6 — performance validation and compiler hardening.
