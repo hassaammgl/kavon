@@ -121,6 +121,54 @@
 - [x] **Iterator wrapper baseline (v0.21):** `ListIterator<T>` (`hasNext`/`next`/`peek`/`reset`/`remaining`) and `MapIterator<K,V>` (`hasNext`/`key`/`value`/`next`/`reset`/`remaining`) with detached snapshot ownership so original mutation does not affect active iteration.
 - [x] **Iteration syntax/protocol integration (v0.22):** `for (x of collection)` (inferred) and `for (TYPE x of collection)` (typed, optional `ro`/`rw` for mutable loop variable) parsed as `ForOf`; works over fixed arrays, `list`, `set`, `stack`, `queue`, `map` keys, `object` keys, and custom class iterator protocol (direct `hasNext()`/`next()` or `iterator()` factory returning such an object); `ListIterator`/`MapIterator` and stdlib containers expose `iterator()`/keys/values helpers (`Deque`/`LinkedList`/`BinarySearchTree`/`OrderedMap`/`OrderedSet`); owning elements cloned per iteration, loop variable dropped per iteration, break/continue/return cleanup verified under glibc/Valgrind/ASAN+UBSAN; lvalue collection sources are read-borrowed for the loop so mutation/move conflicts reporting (`cannot change 'xs' while it is borrowed`/`cannot move ...`) and source can be mutated after loop; typed mismatch/duplicate variable/non-iterable diagnostics; tests in `tests/test_iteration_protocol.py` (7) + `tests/test_memory_safety.py` for-of program.
 
+#### Pillar 3 completion chain (dependency order — do these in sequence)
+
+> **Chain:** `3C-0` (design decision) → `3C-1` (function types) → `3C-2`
+> (arrow functions/closures) → `3C-3` (callback algorithms) → `3D-1` (balanced
+> trees) → `3D-2` (hash robustness) → `3D-3` (performance/memory comparisons).
+> `3D-1..3D-3` has no syntax dependency on `3C` and can run in parallel once
+> `3C-0` decisions are locked; however every link must finish with tests,
+> memory-safety checks where relevant, and docs before dependents start.
+> Alternative to closures if approved: monomorphized callback interfaces
+> (`trait`/`interface` objects) for algorithms without storing closures.
+
+- [ ] **3C-0 — Design decision (**Decision**):** approve callback syntax/API:
+  function types `fn(T...) -> R` (value representation/calling convention:
+  function pointers for named functions; closure representation if added),
+  arrow/closure syntax `(int x) => x * 2` / block bodies, capture rules
+  (borrow by default, explicit move capture, escaping/lifetime rules),
+  callback calling syntax, sort comparator/policy API, and error/empty
+  behavior of `slice`/`take`/predicates. No code before approval.
+- [ ] **3C-1 — Function types and named function values:** parser/AST for
+  `fn(T...) -> R` in params/returns/locals/fields/collections/type args;
+  typechecker compatibility/ownership (no capture); codegen LLVM function
+  pointers/indirect calls; pass/store/call/return; diagnostics for mismatch,
+  wrong arity, non-callable, moved/borrowed function values; tests + memory
+  safety.
+- [ ] **3C-2 — Arrow functions and closures:** expression/block bodies with
+  explicit parameter/return types; capture analysis (read-only borrow, `rw`
+  borrow, explicit move capture); lifetime/escape rejection for borrowed
+  captures; drop/clone of captured owning values; closure values stored in
+  variables/params/fields/collections; native memory-safety checks; tests and
+  diagnostics.
+- [ ] **3C-3 — Callback-based generic algorithms:** `filter`, `map`,
+  `reduce`/fold, predicate `find`/`any`/`all`, sort with comparator/stable
+  policy variants, `slice`/`take` edge/error semantics, callback closure
+  ownership/borrow interactions; preserve existing callback-free helpers;
+  tests primitives/strings/classes/nested collections with no leaks/double
+  frees; docs/examples.
+- [ ] **3D-1 — Balanced trees/tree-backed containers:** AVL/red-black (or
+  approved alternative) insert/remove/lookup/ordered iteration, tree-backed
+  ordered map/set options, ownership/drop/clone, native memory checks, tests.
+- [ ] **3D-2 — Hash-table robustness/tuning:** collision/load-factor stress,
+  randomized reference-model operation sequences, growth/remove/rehash/clone/
+  drop memory checks, deterministic ordered option docs vs built-in unordered
+  map/set; fix any bugs found.
+- [ ] **3D-3 — Comparisons and performance closure:** add container/tree/hash
+  and callback-algorithm benchmarks vs C++/Rust with expected-output checks and
+  RSS/build/size tables, run memory safety, update docs/CHECKPOINTS/final
+  Pillar 3 status.
+
 #### Pillar 3C — Standard generic algorithms (in progress, v0.21 baseline)
 - [x] **Callback-free algorithm baseline (v0.21):** generic `find`, `contains`, `indexOf`, `slice`, `take`, `sort` (stable insertion sort; `Ordered + Copy`), `binarySearch`, `reverse`, `sumWith`, `maxValue`, `firstOr`, `mapContains`, `mapGetOr`, `stackPeekOr`, `queuePeekOr`; tests on ints/floats/strings; memory-safety matrix clean.
 - [ ] **Full algorithms + callbacks:** `filter`, `map`, `reduce`/fold, predicate `find`/`any`/`all`, sort policies/variants, slicing/take edge/error cases; ownership-aware borrow/move semantics; requires function types/closures (§5.5) or approved callback interface design; tests primitives/strings/classes/nested collections with no leaks/double frees.

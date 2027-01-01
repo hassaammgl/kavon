@@ -119,7 +119,11 @@ clarity or predictability, choose the simpler, more obvious rule.
    read-borrow invalidation, owning element cleanup; `foreach` synonym syntax
    remains optional), 3C full standard algorithms
    (`filter`/`map`/`reduce` callbacks/function types, sort policies, slicing),
-   and 3D balanced trees + hash-table robustness/tuning.
+   and 3D balanced trees + hash-table robustness/tuning. Completion dependency
+   chain: `3C-0` design decision → `3C-1` function types → `3C-2` closures →
+   `3C-3` callback algorithms → `3D-1` balanced trees → `3D-2` hash robustness
+   → `3D-3` comparisons/performance closure (3D can run parallel after 3C-0;
+   see TODO Pillar 3 completion chain).
 
 ## 3. Current Baseline (v0.1)
 
