@@ -27,6 +27,7 @@ from .ast_nodes import (
     FieldAssign,
     FloatLiteral,
     For,
+    ForOf,
     GenericMethodInstance,
     If,
     IncDec,
@@ -1027,6 +1028,21 @@ class _ConstraintBodyChecker:
                 self._stmt(stmt.step, child)
             for item in stmt.body:
                 self._stmt(item, dict(child))
+        elif isinstance(stmt, ForOf):
+            iter_type = self._expr(stmt.iterable, env)
+            element = stmt.var_type
+            if element is None and iter_type is not None:
+                if isinstance(iter_type, (ArrayType, ListType, SetType, StackType, QueueType)):
+                    element = iter_type.element
+                elif isinstance(iter_type, MapType):
+                    element = iter_type.key
+                elif isinstance(iter_type, ObjectType):
+                    element = Type.STRING
+            child = dict(env)
+            if element is not None:
+                child[stmt.name] = element
+            for item in stmt.body:
+                self._stmt(item, child)
 
     def _expr(self, expr: Expr, env: dict[str, LangType]) -> LangType | None:
         if isinstance(expr, Variable):

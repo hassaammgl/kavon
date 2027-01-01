@@ -4,8 +4,10 @@ Version 0.22 of a low-level programming language with Rust-like safety,
 C++/JavaScript-style syntax, and native code generation through LLVM
 (`llvmlite`).
 
-The long-term plan lives in [PLAN.md](PLAN.md), and the detailed remaining-work
-checklist lives in [TODO.md](TODO.md).
+The long-term plan lives in [PLAN.md](PLAN.md), the detailed remaining-work
+checklist lives in [TODO.md](TODO.md), and version history/release notes live in
+[CHANGELOG.md](CHANGELOG.md) (git version tags `v0.11.0` … `v0.22.0`; milestone
+checkpoints in [CHECKPOINTS.md](CHECKPOINTS.md)).
 
 ## Native executables (v0.5+)
 
